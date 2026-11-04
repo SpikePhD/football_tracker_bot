@@ -3,7 +3,7 @@
 from modules import storage
 
 
-def teams_from_memory(memory: dict) -> list[dict]:
+def teams_from_memory(memory: dict, fixture_state: dict | None = None) -> list[dict]:
     """Keep provider namespaces separate; equal display names never prove identity."""
     teams = {}
 
@@ -18,6 +18,13 @@ def teams_from_memory(memory: dict) -> list[dict]:
             field: identity,
         }
 
+    # Current lifecycle snapshots are provider-identified before matches finish,
+    # so an older installation can populate its picker immediately after polling.
+    for fixture in ((fixture_state or {}).get("fixtures") or {}).values():
+        snapshot = fixture.get("selection_fixture") or {}
+        for side in ("home", "away"):
+            team = (snapshot.get("teams") or {}).get(side) or {}
+            add(team.get("name"), team.get("id"), snapshot.get("provider"))
     # Older match/team records have ambiguous ID provenance; do not guess.
     for match in (memory.get("matches") or {}).values():
         for side in ("home", "away"):
@@ -33,4 +40,6 @@ def teams_from_memory(memory: dict) -> list[dict]:
 
 
 def cached_team_choices() -> list[dict]:
-    return teams_from_memory(storage.load("football_memory.json", {}))
+    return teams_from_memory(
+        storage.load("football_memory.json", {}), storage.load("match_state.json", {}),
+    )

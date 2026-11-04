@@ -316,6 +316,20 @@ class FollowedTeamBehaviorTests(unittest.TestCase):
 
 
 class TeamCatalogTests(unittest.TestCase):
+    def test_live_fixture_cache_populates_picker_on_older_installations(self):
+        from modules import team_catalog
+
+        memory = {"teams": {"359": {"name": "Ambiguous old record"}}, "matches": {}}
+        state = {"fixtures": {
+            "known": {"selection_fixture": {
+                "provider": "espn", "teams": {"home": {"id": "359", "name": "Arsenal"}},
+            }},
+            "legacy": {"provider": "espn", "fixture_id": "unknown-team-identity"},
+        }}
+        with patch.object(team_catalog.storage, "load", side_effect=[memory, state]):
+            choices = team_catalog.cached_team_choices()
+        self.assertEqual(choices, [{"name": "Arsenal", "espn_id": "359", "api_football_id": None}])
+
     def test_cached_choices_preserve_provider_provenance_and_ignore_ambiguous_history(self):
         from modules.team_catalog import teams_from_memory
 
