@@ -161,6 +161,7 @@ def _merge_fixture_records(canonical_id: str, canonical: dict, duplicate: dict) 
         "event_completeness_status",
         "event_missing_goal_count",
         "event_completeness_updated_utc",
+        "selection_fixture",
     ):
         if canonical.get(key) is None and duplicate.get(key) is not None:
             canonical[key] = duplicate.get(key)
@@ -283,6 +284,11 @@ def upsert_fixture_from_match(
                 "last_status": status,
                 "last_score": _score(match),
                 "last_seen_utc": _iso(now_utc),
+                "selection_fixture": {
+                    "provider": provider,
+                    "league": deepcopy(match.get("league", {})),
+                    "teams": deepcopy(match.get("teams", {})),
+                },
             }
         )
         provider_ids = fixture.setdefault("provider_ids", {})
@@ -421,11 +427,15 @@ def prune_match_tracking_state(now_utc: datetime, memory_dir: Path | None = None
     return update_match_state(mutator, memory_dir=memory_dir)
 
 
-def expected_ft_due_fixture_ids(now_utc: datetime, memory_dir: Path | None = None) -> list[str]:
+def expected_ft_due_fixture_ids(
+    now_utc: datetime, memory_dir: Path | None = None, *, fixture_filter=None,
+) -> list[str]:
     now_utc = now_utc.astimezone(timezone.utc)
     state = load_match_state(memory_dir=memory_dir)
     due = []
     for fixture_id, fixture in state.get("fixtures", {}).items():
+        if fixture_filter is not None and not fixture_filter(fixture):
+            continue
         if fixture.get("last_status") in match_lifecycle.TERMINAL_NON_FT_STATUSES:
             continue
         if fixture.get("ft_announced") and fixture.get("memory_updated"):
@@ -438,11 +448,15 @@ def expected_ft_due_fixture_ids(now_utc: datetime, memory_dir: Path | None = Non
     return due
 
 
-def next_unresolved_expected_ft_utc(now_utc: datetime, memory_dir: Path | None = None) -> datetime | None:
+def next_unresolved_expected_ft_utc(
+    now_utc: datetime, memory_dir: Path | None = None, *, fixture_filter=None,
+) -> datetime | None:
     now_utc = now_utc.astimezone(timezone.utc)
     state = load_match_state(memory_dir=memory_dir)
     candidates = []
     for fixture in state.get("fixtures", {}).values():
+        if fixture_filter is not None and not fixture_filter(fixture):
+            continue
         if fixture.get("last_status") in match_lifecycle.TERMINAL_NON_FT_STATUSES:
             continue
         if fixture.get("ft_announced") and fixture.get("memory_updated"):

@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from copy import deepcopy
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from aiohttp.test_utils import TestClient, TestServer
 
@@ -168,6 +168,59 @@ class DashboardApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(data["default_password"])
         self.assertIn("HttpOnly", cookie_header)
         self.assertIn("SameSite=Strict", cookie_header)
+
+    async def test_cached_teams_require_authentication_and_do_not_write_configuration(self):
+        choices = [{"name": "Arsenal", "espn_id": "359", "api_football_id": None}]
+        self.assertEqual((await self.client.get("/api/tracking/teams")).status, 401)
+        await self._login()
+        with patch("modules.dashboard_service.cached_team_choices", return_value=choices), \
+             patch("modules.dashboard_service.save_complete_config") as save:
+            response = await self.client.get("/api/tracking/teams")
+            self.assertEqual(response.status, 200)
+            self.assertEqual((await response.json())["teams"], choices)
+            save.assert_not_called()
+
+    async def test_team_configuration_save_restart_reload_and_revision_conflict(self):
+        from modules import configuration
+
+        root = Path(self.tmp.name)
+        defaults, local = root / "config.json", root / "config.local.json"
+        base = json.loads(Path("config.example.json").read_text(encoding="utf-8-sig"))
+        defaults.write_text(json.dumps(base), encoding="utf-8")
+        local.write_text(json.dumps({"bot": {"name": "Pi Override"}}), encoding="utf-8")
+
+        def load():
+            return configuration.load_effective_config(defaults, local)
+
+        def snapshot():
+            return {"config": load(), "revision": configuration.configuration_revision(load())}
+
+        def save(config, *, expected_revision):
+            return configuration.save_complete_config(config, expected_revision=expected_revision,
+                                                      default_path=defaults, local_path=local)
+
+        login = await self._login()
+        headers = {"X-CSRF-Token": login["csrf"]}
+        with patch("modules.dashboard_service._dashboard_snapshot", side_effect=snapshot), \
+             patch("modules.dashboard_service.load_effective_config", side_effect=load), \
+             patch("modules.dashboard_service.save_complete_config", side_effect=save), \
+             patch.object(FakeController, "restart_bot", AsyncMock(return_value={"ok": True})) as restart:
+            initial = await (await self.client.get("/api/config")).json()
+            draft = deepcopy(initial["config"])
+            draft["tracking"]["tracked_league_ids"] = []
+            draft["tracking"]["followed_teams"] = [{"name": "Arsenal", "espn_id": "359", "api_football_id": "42"}]
+            body = {"config": draft, "revision": initial["revision"], "restart": True}
+            self.assertEqual((await self.client.put("/api/config", json=body)).status, 403)
+            self.assertEqual((await self.client.post("/api/config/validate", json={"config": draft}, headers=headers)).status, 200)
+            response = await self.client.put("/api/config", json=body, headers=headers)
+            self.assertEqual(response.status, 200)
+            restart.assert_awaited_once()
+            reloaded = await (await self.client.get("/api/config")).json()
+            self.assertEqual(reloaded["config"]["tracking"], draft["tracking"])
+            self.assertEqual(reloaded["config"]["bot"]["name"], "Pi Override")
+            self.assertEqual((await self.client.put("/api/config", json=body, headers=headers)).status, 409)
+            self.assertEqual(load()["tracking"], draft["tracking"])
+            restart.assert_awaited_once()
 
 
 if __name__ == "__main__":

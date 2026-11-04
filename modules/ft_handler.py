@@ -29,6 +29,10 @@ def _fixture_status_short(match: dict | None) -> str | None:
 
 
 def track_match_for_ft(match_data: dict, now_utc: datetime | None = None) -> None:
+    from modules import api_provider
+
+    if not api_provider.is_fixture_followed(match_data):
+        return
     now_utc = now_utc or utc_now()
     try:
         fixture = match_state.upsert_fixture_from_match(match_data, now_utc, source="espn")
@@ -59,10 +63,14 @@ def mark_ft_announced(match_id) -> None:
 
 def seed_already_announced_ft(fixtures: list) -> None:
     """Mark already-displayed FT fixtures as announced without touching memory flags."""
+    from modules import api_provider
+
     match_state.migrate_ft_state_if_needed()
     count = 0
     now = utc_now()
     for match in fixtures:
+        if not api_provider.is_fixture_followed(match):
+            continue
         if not match_lifecycle.is_ft(match):
             continue
         mid = match_lifecycle.fixture_identity(match)
@@ -210,6 +218,8 @@ async def process_terminal_fixture(
 
     from modules import api_provider
 
+    if not api_provider.is_fixture_followed(match_details):
+        return
     now_utc = now_utc or utc_now()
     match_state.migrate_ft_state_if_needed(memory_dir=memory_dir)
     fixture_id = match_lifecycle.fixture_identity(match_details)
@@ -421,6 +431,7 @@ async def fetch_and_post_ft(
         matches = await api_provider.fetch_relevant_football(bot.http_session, now)
     else:
         matches = list(matches)
+    matches = [match for match in matches if api_provider.is_fixture_followed(match)]
     matches_by_id = {
         match_lifecycle.fixture_identity(match): match
         for match in matches
@@ -454,7 +465,7 @@ async def fetch_and_post_ft(
             await process_terminal_fixture(bot, match, now_utc=now)
             _past_expected_live_logged.discard(fixture_id)
 
-    due_ids = match_state.expected_ft_due_fixture_ids(now)
+    due_ids = match_state.expected_ft_due_fixture_ids(now, fixture_filter=api_provider.is_persisted_fixture_followed)
     for fixture_id in due_ids:
         if fixture_id in matches_by_id:
             continue

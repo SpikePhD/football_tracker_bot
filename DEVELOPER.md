@@ -90,6 +90,10 @@ Provider flow:
 
 Provider identity rules:
 
+- Fixture discovery uses the full `LEAGUE_SLUG_MAP` official competition catalog. `TRACKED_LEAGUE_IDS` selects full coverage; `FOLLOWED_TEAMS` adds exact, provider-specific team-ID matches within that catalog. `api_provider.is_fixture_followed(...)` owns this rule; never compare team IDs across providers or infer them from fuzzy names.
+- Filter before active scoreboard refresh, scheduler decisions, live/FT work and match-derived memory. Persist `selection_fixture` in lifecycle state so pending FT work can be re-evaluated after restart/configuration changes. Legacy state without identity can drive recovery only under full catalog coverage until fresh discovery identifies it.
+- Dashboard team choices read existing cached standings and explicitly identified memory records. Do not introduce dashboard HTTP sessions or provider calls for this picker.
+
 - ESPN IDs are the preferred canonical fixture IDs.
 - API-Football IDs must be stored as aliases in `match_state.provider_ids` when they map to an ESPN fixture.
 - API-Football fallback/date/live payloads should be annotated with `provider`, `provider_fixture_id`, and `canonical_fixture_id` when mapping is known.

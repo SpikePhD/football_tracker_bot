@@ -142,6 +142,8 @@ def seed_already_posted(fixtures: list) -> None:
     now = bot_now()
     count = 0
     for match in fixtures:
+        if not api_provider.is_fixture_followed(match):
+            continue
         if not match_lifecycle.is_live(match):
             continue
         match_id = match_lifecycle.fixture_identity(match)
@@ -180,6 +182,7 @@ async def run_live_loop(bot, *, matches=None, now_utc=None):
             matches = await api_provider.fetch_live(bot.http_session, now_utc=now_utc)
         else:
             matches = list(matches)
+        matches = [match for match in matches if api_provider.is_fixture_followed(match)]
         if not matches:
             _log_empty_live_result(now, now_utc)
             _cleanup_missing_live_state(set(), now)

@@ -105,6 +105,8 @@ def _merge_team_info(
     )
     merged["name"] = refreshed_team.get("name") or merged["name"]
     merged["coach"] = refreshed_team.get("coach", merged.get("coach", "Unknown"))
+    if refreshed_team.get("identity_provider"):
+        merged["identity_provider"] = refreshed_team["identity_provider"]
     merged["last_updated"] = refreshed_team.get("last_updated") or bot_now().isoformat()
 
     players = merged["players"]
@@ -277,6 +279,7 @@ async def update_team_info(
         result = {
             "name": roster.get("name", f"Team {team_id}"),
             "coach": roster.get("coach", "Unknown"),
+            "identity_provider": "espn",
             "players": roster.get("players", {}),
             "last_updated": bot_now().isoformat(),
         }
@@ -339,6 +342,7 @@ async def update_match_data(
 
     # --- Match Data ---
     match_data = {
+        "provider": match.get("provider") or "espn",
         "league_id": league_id,
         "home": {"id": home_id, "name": match["teams"]["home"]["name"]},
         "away": {"id": away_id, "name": match["teams"]["away"]["name"]},
@@ -574,14 +578,18 @@ async def update_match_in_memory(session: Any, match: Dict[str, Any]) -> dict:
     Update memory with a Full-Time match.
     Called by ft_handler when a match reaches FT status.
     """
-    memory = load_memory()
-
     if not match_lifecycle.is_ft(match):
         return {"updated": False, "reason": "not_ft"}
 
     if not _match_has_required_memory_data(match):
         return {"updated": False, "reason": "missing_required_data"}
 
+    from modules import api_provider
+
+    if not api_provider.is_fixture_followed(match):
+        return {"updated": False, "reason": "not_followed"}
+
+    memory = load_memory()
     match, pruned_goal_events = prune_goal_events_to_score(match)
     if pruned_goal_events:
         logger.info(

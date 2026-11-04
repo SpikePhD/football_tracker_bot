@@ -3,7 +3,7 @@ import asyncio
 import aiohttp
 import logging
 
-from config import API_KEY, TRACKED_LEAGUE_IDS
+from config import API_KEY, LEAGUE_SLUG_MAP
 from utils.time_utils import get_bot_local_date_string
 
 logger = logging.getLogger(__name__)
@@ -119,23 +119,23 @@ async def _make_request(session: aiohttp.ClientSession, url: str) -> dict | None
         return None
 
 async def fetch_fixtures_by_date(session: aiohttp.ClientSession, date_str: str) -> list:
-    """Fetch fixtures for one provider date, filtered by TRACKED_LEAGUE_IDS."""
+    """Discover fixtures in the supported catalog; selection belongs to api_provider."""
     url = f"https://v3.football.api-sports.io/fixtures?date={date_str}"
     payload = await _make_request(session, url)
 
     if payload and isinstance(payload.get("response"), list):
         fixtures = payload["response"]
-        return [f for f in fixtures if f["league"]["id"] in TRACKED_LEAGUE_IDS]
+        return [f for f in fixtures if f["league"]["id"] in LEAGUE_SLUG_MAP]
     return []
 
 async def fetch_live_fixtures(session: aiohttp.ClientSession) -> list:
-    """Fetches all live fixtures, filtered by TRACKED_LEAGUE_IDS."""
+    """Discover live fixtures in the supported competition catalog."""
     url = "https://v3.football.api-sports.io/fixtures?live=all"
     payload = await _make_request(session, url)
 
     if payload and isinstance(payload.get("response"), list):
         fixtures = payload["response"]
-        return [f for f in fixtures if f["league"]["id"] in TRACKED_LEAGUE_IDS]
+        return [f for f in fixtures if f["league"]["id"] in LEAGUE_SLUG_MAP]
     return []
 
 async def fetch_live_fixtures_payload(session: aiohttp.ClientSession) -> dict | None:

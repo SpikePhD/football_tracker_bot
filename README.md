@@ -23,6 +23,16 @@ The deployment target is a Raspberry Pi running a `systemd` service, with ESPN a
 
 Default football coverage includes Serie A, Coppa Italia, Supercoppa Italiana, Premier League, FA Cup, Carabao Cup, Community Shield, La Liga, Copa del Rey, Supercopa de Espana, UEFA club competitions, Club World Cup, Intercontinental Cup, FIFA World Cup, UEFA EURO, and UEFA Nations League.
 
+### Following teams across competitions
+
+In the dashboard's **Football & Tennis** page, **Competitions: follow all matches** selects complete competition coverage. **Followed teams** adds their matches in every supported official competition, even when that competition is unchecked. For example, leave Premier League checked, follow Arsenal, and uncheck FA Cup to keep every Premier League match plus Arsenal's FA Cup matches. Matches qualifying both ways appear once. Friendlies are excluded from the official competition catalog.
+
+Search the cached team picker or enter verified provider IDs manually. Cached choices come from ESPN standings and provider-identified team/match memory; refresh football memory with `!refresh_memory` if needed. ESPN and API-Football IDs are separate identities: selecting an ESPN team does not infer its API-Football ID from a name. Add the corresponding API-Football ID for fallback coverage. Missing IDs are shown explicitly; full competition coverage still applies regardless of team IDs.
+
+Use **Save and Restart** to apply changes. Upgrades preserve existing competition selections and start with no followed teams. You can uncheck every competition to follow teams only. `!competitions` lists both settings; explicit `!next <team>` queries remain available independently.
+
+The equivalent configuration fields are `tracking.tracked_league_ids` (full coverage) and `tracking.followed_teams` (objects with `name`, `espn_id`, and `api_football_id`). Provider IDs are positive numeric strings, or `null` when unknown; each team needs at least one. `tracking.league_slug_map` and `league_name_map` remain the supported competition catalog: keep cup entries there when turning off their full coverage. Runtime configuration changes belong in `config.local.json`.
+
 ## Data Providers
 
 Football data flows through `modules/api_provider.py`.

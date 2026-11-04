@@ -27,6 +27,9 @@ _DYNAMIC_OBJECT_PATHS = {
     "tracking.provider_team_aliases",
 }
 _FIELD_DESCRIPTIONS = {
+    "tracking.tracked_league_ids": "Follow all matches in these competitions. Other catalog competitions are checked for followed teams only.",
+    "tracking.followed_teams": "Follow these teams in every supported official competition. IDs belong to their named provider; missing IDs leave that provider without team coverage. Save and restart to apply.",
+    "tracking.league_slug_map": "Supported official competition catalog used for fixture discovery, including competitions without full coverage. Exclude friendlies.",
     "bot.name": "Display name used in bot messages and exports.",
     "discord.channel_id": "Only Discord channel in which bot commands and posts are accepted.",
     "administration.owner_users": (
@@ -46,6 +49,8 @@ _FIELD_DESCRIPTIONS = {
     "memory.roster_unsupported_retry_days": "Days before retrying an ESPN roster endpoint known to be unsupported.",
 }
 _FIELD_LABELS = {
+    "tracking.tracked_league_ids": "Competitions: follow all matches",
+    "tracking.followed_teams": "Followed teams",
     "operations.tennis_pre_announce_hours": "Early Start-Watch Lead Time (Hours)",
 }
 
@@ -234,11 +239,11 @@ def validate_config(cfg: dict) -> dict:
     _exact_keys(tracking, {
         "tennis_players", "tracked_league_ids", "league_name_map",
         "league_slug_map", "international_slugs", "domestic_slug_groups",
-        "provider_team_aliases",
+        "provider_team_aliases", "followed_teams",
     }, "tracking")
     _validate_string_list(_required(tracking, "tennis_players", list, "tracking"), "tracking.tennis_players")
     league_ids = _required(tracking, "tracked_league_ids", list, "tracking")
-    if not league_ids or any(not isinstance(item, int) or isinstance(item, bool) or item <= 0 for item in league_ids):
+    if any(not isinstance(item, int) or isinstance(item, bool) or item <= 0 for item in league_ids):
         raise ConfigurationError("tracking.tracked_league_ids must contain positive integers.")
     if len(set(league_ids)) != len(league_ids):
         raise ConfigurationError("tracking.tracked_league_ids cannot contain duplicates.")
@@ -248,6 +253,28 @@ def validate_config(cfg: dict) -> dict:
         raise ConfigurationError("tracking.league_name_map must map numeric IDs to non-empty names.")
     if any(not str(key).isdigit() or not isinstance(value, str) or not value.strip() for key, value in league_slugs.items()):
         raise ConfigurationError("tracking.league_slug_map must map numeric IDs to non-empty slugs.")
+    if any(str(league_id) not in league_slugs or str(league_id) not in league_names for league_id in league_ids):
+        raise ConfigurationError("tracking.tracked_league_ids must have catalog names and slugs.")
+    followed_teams = _required(tracking, "followed_teams", list, "tracking")
+    seen_team_ids = {"espn_id": set(), "api_football_id": set()}
+    for index, team in enumerate(followed_teams):
+        scope = f"tracking.followed_teams[{index}]"
+        if not isinstance(team, dict):
+            raise ConfigurationError(f"{scope} must be an object.")
+        _exact_keys(team, {"name", "espn_id", "api_football_id"}, scope)
+        if not isinstance(team.get("name"), str) or not team["name"].strip():
+            raise ConfigurationError(f"{scope}.name must be a non-empty string.")
+        if not team.get("espn_id") and not team.get("api_football_id"):
+            raise ConfigurationError(f"{scope} requires at least one provider team ID.")
+        for field, seen in seen_team_ids.items():
+            value = team.get(field)
+            if value is None:
+                continue
+            if not isinstance(value, str) or not re.fullmatch(r"[1-9][0-9]*", value):
+                raise ConfigurationError(f"{scope}.{field} must be a positive numeric ID string or null.")
+            if value in seen:
+                raise ConfigurationError(f"Duplicate {field} in tracking.followed_teams: {value}.")
+            seen.add(value)
     domestic_groups = _required(tracking, "domestic_slug_groups", dict, "tracking")
     for key, values in domestic_groups.items():
         if not isinstance(key, str) or not key.strip():
@@ -446,6 +473,10 @@ def configuration_catalog(base_config: dict | None = None) -> list[dict]:
             editor = "text"
         elif path == "administration.owner_users":
             editor = "owners"
+        elif path == "tracking.followed_teams":
+            editor = "teams"
+        elif path == "tracking.tracked_league_ids":
+            editor = "competitions"
         fields.append({
             "path": path,
             "category": category,

@@ -27,7 +27,9 @@ from config import (
     API_SCOREBOARD_CACHE_TTL_SEC,
     FOOTBALL_DISPLAY_LOOKUP_WINDOW_HOURS,
     FOOTBALL_MAX_LIVE_DURATION_HOURS,
+    FOLLOWED_TEAMS,
     LEAGUE_SLUG_MAP,
+    TRACKED_LEAGUE_IDS,
     PROVIDER_TEAM_ALIASES,
     TENNIS_CACHE_TTL_SEC,
     TENNIS_FULL_DISCOVERY_INTERVAL_SEC,
@@ -263,6 +265,38 @@ def _match_league_id(match: dict) -> int | None:
         return None
 
 
+def is_fixture_followed(match: dict) -> bool:
+    """Select catalog fixtures by full coverage or an exact provider team ID.
+
+    A canonical ESPN fixture ID does not turn API-Football team IDs into ESPN
+    team IDs. Historical ESPN scoreboard records omit a provider annotation.
+    """
+    league_id = _match_league_id(match)
+    if league_id not in LEAGUE_SLUG_MAP:
+        return False
+    if league_id in TRACKED_LEAGUE_IDS:
+        return True
+    provider = match.get("provider") or match.get("source") or match.get("fixture", {}).get("provider") or "espn"
+    field = {"espn": "espn_id", "api_football": "api_football_id"}.get(provider)
+    if field is None:
+        return False
+    followed_ids = {str(team[field]) for team in FOLLOWED_TEAMS if team.get(field)}
+    return any(
+        str((match.get("teams", {}).get(side) or {}).get("id")) in followed_ids
+        for side in ("home", "away")
+    )
+
+
+def is_persisted_fixture_followed(state: dict) -> bool:
+    """Re-evaluate saved FT work after configuration changes without deleting it."""
+    selection_fixture = state.get("selection_fixture")
+    if selection_fixture is not None:
+        return is_fixture_followed(selection_fixture)
+    # Older state has no league/team identity. Preserve default full coverage;
+    # selective configurations wait for discovery to identify that fixture.
+    return set(LEAGUE_SLUG_MAP).issubset(TRACKED_LEAGUE_IDS)
+
+
 async def _get_cached_scoreboard_for_date(
     session: aiohttp.ClientSession,
     provider_date: str,
@@ -402,6 +436,8 @@ def _fixture_needs_active_espn_refresh(match: dict, now_utc: datetime) -> bool:
 def _active_espn_league_ids(cached: dict, now_utc: datetime) -> set[int]:
     league_ids: set[int] = set()
     for match in cached.get("matches", []):
+        if not is_fixture_followed(match):
+            continue
         if not _fixture_needs_active_espn_refresh(match, now_utc):
             continue
         league_id = _match_league_id(match)
@@ -715,7 +751,11 @@ async def _fetch_api_football_date(session: aiohttp.ClientSession, provider_date
     if cached and (now - cached["fetched_at"]).total_seconds() < CACHE_TTL_SEC:
         return cached["matches"]
 
-    matches = _annotate_api_football_fixtures(await api_client.fetch_fixtures_by_date(session, provider_date))
+    raw_matches = await api_client.fetch_fixtures_by_date(session, provider_date)
+    matches = _annotate_api_football_fixtures([
+        match for match in raw_matches
+        if is_fixture_followed({**match, "provider": "api_football"})
+    ])
     _api_football_date_cache[provider_date] = {"matches": matches, "fetched_at": now}
     return matches
 
@@ -732,7 +772,11 @@ async def _fetch_api_football_live_matches(session: aiohttp.ClientSession) -> li
         response = _api_live_fixtures_cache.get("response")
         return response if isinstance(response, list) else []
 
-    matches = _annotate_api_football_fixtures(await api_client.fetch_live_fixtures(session))
+    raw_matches = await api_client.fetch_live_fixtures(session)
+    matches = _annotate_api_football_fixtures([
+        match for match in raw_matches
+        if is_fixture_followed({**match, "provider": "api_football"})
+    ])
     _api_live_fixtures_cache = {"response": matches}
     _api_live_fixtures_cache_ts = now
     return matches
@@ -778,6 +822,8 @@ async def fetch_football_window(
     end_utc = end_utc.astimezone(timezone.utc)
     filtered = []
     for match in matches:
+        if not is_fixture_followed(match):
+            continue
         kickoff = match_lifecycle.fixture_kickoff_utc(match)
         if match_lifecycle.is_live(match):
             filtered.append(match)
@@ -852,7 +898,7 @@ async def fetch_live(
             matches = _dedupe_by_fixture_id([*matches, *await _fetch_api_football_live_matches(session)])
     return [
         m for m in matches
-        if match_lifecycle.is_live(m) and _live_fixture_is_trackable(m, now_utc)
+        if is_fixture_followed(m) and match_lifecycle.is_live(m) and _live_fixture_is_trackable(m, now_utc)
     ]
 
 

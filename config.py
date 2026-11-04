@@ -114,6 +114,7 @@ BOT_OWNER_IDS = frozenset(int(owner["id"]) for owner in BOT_OWNER_USERS)
 
 TRACKED_TENNIS_PLAYERS = _expect(tracking_cfg, "tennis_players", list, "tracking")
 TRACKED_LEAGUE_IDS = _expect(tracking_cfg, "tracked_league_ids", list, "tracking")
+FOLLOWED_TEAMS = _expect(tracking_cfg, "followed_teams", list, "tracking")
 
 league_name_map_raw = _expect(tracking_cfg, "league_name_map", dict, "tracking")
 LEAGUE_NAME_MAP = {int(k): str(v) for k, v in league_name_map_raw.items()}

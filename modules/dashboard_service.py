@@ -23,6 +23,7 @@ from modules.dashboard_health import read_bot_health
 from modules.dashboard_logs import read_logs
 from modules.dashboard_process import ProcessController
 from modules.runtime_settings import get_runtime_settings, set_morning_schedule, set_runtime_mode
+from modules.team_catalog import cached_team_choices
 
 logger = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parent.parent
@@ -231,6 +232,11 @@ def create_dashboard_app(
     async def get_config(request):
         require_session(request)
         return web.json_response(_dashboard_snapshot())
+
+    @routes.get("/api/tracking/teams")
+    async def get_cached_teams(request):
+        require_session(request)
+        return web.json_response({"teams": cached_team_choices()})
 
     @routes.post("/api/config/validate")
     async def validate_draft(request):

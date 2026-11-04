@@ -275,7 +275,9 @@ async def _plan_sleep_until_next_fixture(bot, now_utc: datetime) -> datetime:
         horizon_hours=_football_scheduler_lookup_horizon_hours(),
     )
     kickoff, wake = _next_scheduled_football_wake(matches, now_utc)
-    next_ft_check = match_state.next_unresolved_expected_ft_utc(now_utc)
+    next_ft_check = match_state.next_unresolved_expected_ft_utc(
+        now_utc, fixture_filter=api_provider.is_persisted_fixture_followed,
+    )
     next_check_candidates = [schedule_refresh]
     if wake:
         next_check_candidates.append(wake)
@@ -444,7 +446,7 @@ async def _football_poll_decision(
     now_utc: datetime,
     snapshot: FootballCycleSnapshot | None = None,
 ) -> tuple[bool, str, str]:
-    due_ids = expected_ft_due_fixture_ids(now_utc)
+    due_ids = expected_ft_due_fixture_ids(now_utc, fixture_filter=api_provider.is_persisted_fixture_followed)
     if due_ids:
         return True, "ft_due", f"fixtures={_short_fixture_list(due_ids)}"
 
@@ -472,6 +474,8 @@ async def _football_poll_decision(
 
 
 def _fixture_requires_football_poll(match: dict, now_utc: datetime) -> bool:
+    if not api_provider.is_fixture_followed(match):
+        return False
     if match_lifecycle.is_terminal(match):
         if not match_lifecycle.is_ft(match):
             return False
