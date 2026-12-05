@@ -198,6 +198,7 @@ def get_tennis_scheduler_status() -> dict:
 def write_dashboard_health_snapshot() -> None:
     """Publish a safe cross-process snapshot for the dashboard."""
     from cogs.version import get_version_info
+    from config import CONFIG_REVISION
     from modules.dashboard_health import write_bot_health
 
     write_bot_health(
@@ -207,6 +208,7 @@ def write_dashboard_health_snapshot() -> None:
         football_scheduler=get_football_scheduler_status(),
         tennis_scheduler=get_tennis_scheduler_status(),
         mode=get_mode(),
+        config_revision=CONFIG_REVISION,
     )
 
 
