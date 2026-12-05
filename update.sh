@@ -214,7 +214,7 @@ if ! restart_services || { log "Checking that $SERVICE_NAME stays up..."; ! bot_
     else
         log "ERROR: bot is not healthy on ${OLD_SHA:0:7} either. Check 'journalctl -u $SERVICE_NAME'."
     fi
-    log "The next update attempt will try ${NEW_SHA:0:7} again unless main changes."
+    log "Automatic updates skip ${NEW_SHA:0:7} until a new commit is pushed (or FORCE_RETRY=1)."
     exit 1
 fi
 

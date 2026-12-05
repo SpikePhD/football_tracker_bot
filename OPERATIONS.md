@@ -118,7 +118,16 @@ Auto-update:
 tail -n 100 ~/football_tracker_bot/auto_update.log
 ```
 
-`auto_update.sh` runs through cron and pulls/restarts when remote changes are detected.
+`auto_update.sh` runs through cron every 15 minutes and calls `update.sh`. Every update path (cron, `!update`, the dashboard) goes through `update.sh`, which:
+
+1. Takes a lock (`.update.lock`), so two updates never overlap. A second one exits with code 75.
+2. Refuses to update if tracked files were edited on the Pi. Nothing is stashed or reset away: commit and push the edit, or undo it with `git checkout -- <file>`. Permission-only changes are ignored.
+3. Stops early when `origin/$GIT_BRANCH` has nothing new (`FORCE_RESTART=1` restarts anyway).
+4. Checks out the new commit, reinstalls `requirements.txt` if it changed, and creates missing `bot_memory/` defaults.
+5. Runs the test suite against the committed `config.json` (host overrides are ignored). If tests fail, the old commit is restored and the running bot is not touched. Output: `bot_memory/logs/update_tests.log`.
+6. Restarts the bot and checks it is still up, without restarting, about 25 seconds later. If not, it restores the old commit and restarts on it.
+
+A commit that was rolled back is written to `.update_rejected` and skipped by later runs until a new commit is pushed. To retry it on purpose: `FORCE_RETRY=1 bash update.sh`. `SKIP_TESTS=1` deploys without the test gate (emergencies only).
 
 Discord-triggered update:
 
@@ -126,7 +135,7 @@ Discord-triggered update:
 !update
 ```
 
-`!update` (alias `!pull`) runs `bash update.sh` from inside the bot process. It is owner-only and may restart the service immediately.
+`!update` (alias `!pull`) is owner-only. Without the dashboard's managed update service it runs `bash update.sh` from inside the bot process; the restart then ends that process, so the post-restart health check and rollback in step 6 only run for cron and managed updates.
 
 When the dashboard integration is installed, `!update` and the dashboard use the separate managed update service. That service runs canonical `update.sh` outside both application services and then restarts the bot and dashboard. Direct in-process updating remains only as a migration fallback when the managed service is unavailable.
 
