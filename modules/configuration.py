@@ -19,6 +19,10 @@ from modules.storage import save_json_path, save_text_path
 DEFAULT_CONFIG_PATH = Path("config.json")
 LOCAL_CONFIG_PATH = Path("config.local.json")
 ENV_PATH = Path(".env")
+# Tests set this so the host's dashboard overrides (config.local.json) cannot
+# change what the suite sees. Without it, a Pi with competitions turned off
+# fails tests that assume the committed defaults.
+IGNORE_LOCAL_CONFIG_ENV = "BOT_IGNORE_LOCAL_CONFIG"
 SECRET_NAMES = ("BOT_TOKEN", "API_KEY", "LLM_API_KEY")
 _DYNAMIC_OBJECT_PATHS = {
     "tracking.league_name_map",
@@ -105,6 +109,12 @@ def _read_json_object(path: Path, *, required: bool) -> dict:
     if not isinstance(raw, dict):
         raise ConfigurationError(f"{path} root must be a JSON object.")
     return raw
+
+
+def _read_local_overrides(path: Path) -> dict:
+    if path == LOCAL_CONFIG_PATH and os.getenv(IGNORE_LOCAL_CONFIG_ENV) == "1":
+        return {}
+    return _read_json_object(path, required=False)
 
 
 def _assert_known_keys(override: dict, base: dict, path: str = "") -> None:
@@ -396,7 +406,7 @@ def load_effective_config(
     local_path: Path = LOCAL_CONFIG_PATH,
 ) -> dict:
     base = _read_json_object(default_path, required=True)
-    local = _read_json_object(local_path, required=False)
+    local = _read_local_overrides(local_path)
     _assert_known_keys(local, base)
     effective = _deep_merge(base, local)
 
@@ -548,7 +558,7 @@ def replace_secret(name: str, value: str, env_path: Path = ENV_PATH) -> None:
 def configuration_snapshot() -> dict:
     """Return the effective non-secret config plus masked secret status."""
     defaults = _read_json_object(DEFAULT_CONFIG_PATH, required=True)
-    local = _read_json_object(LOCAL_CONFIG_PATH, required=False)
+    local = _read_local_overrides(LOCAL_CONFIG_PATH)
     effective = load_effective_config()
     sources = _field_sources(defaults, local)
     if (local.get("discord") or {}).get("channel_id") is None and os.getenv("CHANNEL_ID", "").strip():
