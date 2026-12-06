@@ -19,7 +19,7 @@ from modules.configuration import (
 )
 from modules.dashboard_audit import AuditLog
 from modules.dashboard_auth import AuthenticationError, LoginLimiter, SessionStore, UserStore
-from modules.dashboard_health import read_bot_health
+from modules.dashboard_health import read_bot_health, restart_pending
 from modules.dashboard_logs import read_logs
 from modules.dashboard_process import ProcessController
 from modules.runtime_settings import get_runtime_settings, set_morning_schedule, set_runtime_mode
@@ -111,6 +111,7 @@ def _normalize_dashboard_config(config: dict) -> dict:
 
 def _dashboard_snapshot() -> dict:
     snapshot = configuration_snapshot()
+    snapshot["restart_pending"] = restart_pending(read_bot_health(), snapshot["revision"])
     for key in ("config", "defaults", "overrides"):
         snapshot[key] = _dashboard_safe_config(snapshot[key])
     return snapshot

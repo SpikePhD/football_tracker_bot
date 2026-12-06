@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 os.environ.setdefault("BOT_TOKEN", "test-token")
+os.environ["BOT_IGNORE_LOCAL_CONFIG"] = "1"
 os.environ.setdefault("API_KEY", "test-api-key")
 
 from tests.regression_helpers import espn_match, reset_api_provider_state

@@ -1,10 +1,25 @@
 # cogs/competitions.py
 import logging
 from discord.ext import commands
-from config import FOLLOWED_TEAMS, TRACKED_LEAGUE_IDS, LEAGUE_NAME_MAP
+from config import CONFIG_REVISION, FOLLOWED_TEAMS, TRACKED_LEAGUE_IDS, LEAGUE_NAME_MAP
+from modules.configuration import ConfigurationError, configuration_revision
 from modules.discord_poster import post_new_message_to_context
 
 logger = logging.getLogger(__name__)
+
+RESTART_PENDING_NOTICE = (
+    "⚠️ Settings were changed after the bot started and are not active yet. "
+    "This list shows what the bot is using now. Restart the bot to apply the saved settings."
+)
+
+
+def saved_settings_differ_from_running() -> bool:
+    """True when config.json/config.local.json no longer match the loaded settings."""
+    try:
+        return configuration_revision() != CONFIG_REVISION
+    except (ConfigurationError, OSError) as exc:
+        logger.warning("Could not compare saved settings with running settings: %s", exc)
+        return False
 
 class Competitions(commands.Cog):
     """Show the list of competitions the bot is tracking."""
@@ -33,6 +48,9 @@ class Competitions(commands.Cog):
             message_content += "\n⚠️ Missing ESPN team IDs: " + ", ".join(missing_espn)
         if missing_api:
             message_content += "\n⚠️ Missing API-Football fallback team IDs: " + ", ".join(missing_api)
+
+        if saved_settings_differ_from_running():
+            message_content = f"{RESTART_PENDING_NOTICE}\n\n{message_content}"
 
         await post_new_message_to_context(ctx, content=message_content)
 

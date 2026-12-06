@@ -31,6 +31,7 @@ def write_bot_health(
     football_scheduler: dict,
     tennis_scheduler: dict,
     mode: str,
+    config_revision: str | None = None,
 ) -> None:
     save_json_path(HEALTH_PATH, _json_safe({
         "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -40,6 +41,7 @@ def write_bot_health(
         "football_scheduler": football_scheduler,
         "tennis_scheduler": tennis_scheduler,
         "mode": mode,
+        "config_revision": config_revision,
     }), ensure_ascii=False)
 
 
@@ -54,3 +56,11 @@ def read_bot_health(path: Path = HEALTH_PATH, stale_after_seconds: int = 120) ->
         return value
     except (FileNotFoundError, ValueError, KeyError, TypeError):
         return {"timestamp": None, "age_seconds": None, "stale": True, "available": False}
+
+
+def restart_pending(health: dict, saved_revision: str) -> bool:
+    """True when a live bot is running older settings than the saved files."""
+    running = health.get("config_revision")
+    if not running or health.get("stale", True):
+        return False
+    return running != saved_revision

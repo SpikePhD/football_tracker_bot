@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, patch
 from aiohttp.test_utils import TestClient, TestServer
 
 os.environ.setdefault("BOT_TOKEN", "test-token")
+os.environ["BOT_IGNORE_LOCAL_CONFIG"] = "1"
 os.environ.setdefault("API_KEY", "test-api-key")
 
 
@@ -122,6 +123,31 @@ class DashboardHealthPublicationTests(unittest.TestCase):
         self.assertEqual(write.call_args.kwargs["mode"], "normal")
         self.assertEqual(write.call_args.kwargs["commit"]["sha"], "abc123")
         self.assertEqual(write.call_args.kwargs["tennis_provider"]["requests"]["total"], 4)
+        from config import CONFIG_REVISION
+        self.assertEqual(write.call_args.kwargs["config_revision"], CONFIG_REVISION)
+
+
+class RestartPendingTests(unittest.TestCase):
+    def test_restart_pending_only_for_live_bot_with_older_settings(self):
+        from modules.dashboard_health import restart_pending
+
+        live = {"stale": False, "config_revision": "running"}
+        self.assertTrue(restart_pending(live, "saved"))
+        self.assertFalse(restart_pending(live, "running"))
+        # A stopped bot loads the saved settings when it starts again.
+        self.assertFalse(restart_pending({**live, "stale": True}, "saved"))
+        # Snapshots from versions without the field never warn.
+        self.assertFalse(restart_pending({"stale": False}, "saved"))
+
+    def test_competitions_flags_settings_saved_after_start(self):
+        from cogs import competitions
+
+        with patch.object(competitions, "configuration_revision", return_value="saved"), \
+             patch.object(competitions, "CONFIG_REVISION", "running"):
+            self.assertTrue(competitions.saved_settings_differ_from_running())
+        with patch.object(competitions, "configuration_revision", return_value="running"), \
+             patch.object(competitions, "CONFIG_REVISION", "running"):
+            self.assertFalse(competitions.saved_settings_differ_from_running())
 
 
 class DashboardApiTests(unittest.IsolatedAsyncioTestCase):

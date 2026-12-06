@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 os.environ.setdefault("BOT_TOKEN", "test-token")
+os.environ["BOT_IGNORE_LOCAL_CONFIG"] = "1"
 os.environ.setdefault("API_KEY", "test-api-key")
 os.environ.setdefault("CHANNEL_ID", "123456789")
 
@@ -20,6 +21,24 @@ class ConfigurationTests(unittest.TestCase):
 
     def _write(self, path: Path, value: dict) -> None:
         path.write_text(json.dumps(value), encoding="utf-8")
+
+    def test_ignore_flag_skips_host_local_overrides(self):
+        from modules import configuration
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            default_path = root / "config.json"
+            local_path = root / "config.local.json"
+            self._write(default_path, self.base)
+            self._write(local_path, {"bot": {"name": "Host Override"}})
+            with patch.object(configuration, "LOCAL_CONFIG_PATH", local_path):
+                with patch.dict(os.environ, {"BOT_IGNORE_LOCAL_CONFIG": "1"}):
+                    ignored = configuration.load_effective_config(default_path, local_path)
+                with patch.dict(os.environ, {"BOT_IGNORE_LOCAL_CONFIG": "0"}):
+                    applied = configuration.load_effective_config(default_path, local_path)
+
+        self.assertEqual(ignored["bot"]["name"], self.base["bot"]["name"])
+        self.assertEqual(applied["bot"]["name"], "Host Override")
 
     def test_local_override_deep_merges_and_replaces_arrays(self):
         from modules import configuration

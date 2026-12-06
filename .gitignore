@@ -31,3 +31,7 @@ auto_update.log
 # OS-specific files (good to have)
 .DS_Store
 Thumbs.db
+
+# Update script lock and last rolled-back commit
+.update.lock
+.update_rejected

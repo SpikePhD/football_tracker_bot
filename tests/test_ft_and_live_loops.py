@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, patch
 from tests.regression_helpers import espn_match, shootout_match
 
 os.environ.setdefault("BOT_TOKEN", "test-token")
+os.environ["BOT_IGNORE_LOCAL_CONFIG"] = "1"
 os.environ.setdefault("API_KEY", "test-api-key")
 os.environ.setdefault("CHANNEL_ID", "123456789")
 

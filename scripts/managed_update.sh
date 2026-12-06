@@ -1,17 +1,8 @@
 #!/bin/bash
-# Managed update entry point. update.sh remains the canonical pull/migration logic.
+# Managed update entry point (marco_van_botten_update.service, started by the
+# dashboard and by !update). It runs outside both application services, so it
+# can restart them and then check the bot stays up. update.sh does the work.
 set -euo pipefail
 
 BOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-cd "$BOT_DIR"
-
-set -a
-# shellcheck disable=SC1091
-source .env.deploy
-set +a
-
-: "${DASHBOARD_SERVICE_NAME:=marco_van_botten_dashboard}"
-
-SKIP_SERVICE_RESTART=1 bash "$BOT_DIR/update.sh"
-sudo systemctl restart "$SERVICE_NAME"
-sudo systemctl restart "$DASHBOARD_SERVICE_NAME"
+RESTART_DASHBOARD=1 FORCE_RESTART="${FORCE_RESTART:-0}" exec bash "$BOT_DIR/update.sh"
