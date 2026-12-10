@@ -4,6 +4,17 @@ Current release notes are kept here because the Discord `!changelog` command rea
 
 Archive: `docs/archive/CHANGELOG-legacy.md`
 
+## Football Tracker Bot v3.5.0
+
+Author: SpikePhD
+
+### Removed: Configuration Dashboard
+
+- Removed the web configuration dashboard (port 8765), its login accounts, audit log, and health snapshot.
+- Removed the managed update service. `!update` now always runs `update.sh` directly; cron updates keep the test gate and rollback.
+- Removed the dashboard team picker. Add followed teams by editing `config.local.json` (see `README.md`), then restart the bot.
+- `install.sh` no longer installs the dashboard.
+
 ## Football Tracker Bot v3.4.0
 
 Author: SpikePhD
