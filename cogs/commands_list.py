@@ -2,6 +2,7 @@
 
 import logging
 from discord.ext import commands
+from config import LIVE_DISPLAY_MODE
 from modules.discord_poster import post_new_message_to_context
 
 logger = logging.getLogger(__name__)
@@ -28,6 +29,13 @@ class CommandsList(commands.Cog):
                     visible.append(command)
             except commands.CheckFailure:
                 continue
+
+        if LIVE_DISPLAY_MODE == "embeds":
+            from modules import command_embeds
+
+            embed = command_embeds.commands_embed([(cmd.name, list(cmd.aliases), cmd.help) for cmd in visible])
+            await post_new_message_to_context(ctx, embeds=[embed])
+            return
 
         lines = ["**Available commands:**\n"]
         for cmd in visible:

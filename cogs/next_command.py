@@ -2,7 +2,7 @@
 import logging
 from discord.ext import commands
 
-from config import LEAGUE_NAME_MAP
+from config import LEAGUE_NAME_MAP, LIVE_DISPLAY_MODE
 from modules import api_provider
 from utils.time_utils import to_bot_tz
 from modules.discord_poster import post_new_message_to_context
@@ -38,6 +38,12 @@ class NextCommand(commands.Cog):
         date_str = fixture.get("date")
         if not date_str:
             await post_new_message_to_context(ctx, content="Found a match but could not parse its date.")
+            return
+
+        if LIVE_DISPLAY_MODE == "embeds":
+            from modules import command_embeds
+
+            await post_new_message_to_context(ctx, embeds=[command_embeds.next_match_embed(match, team_name)])
             return
 
         match_dt = to_bot_tz(date_str)

@@ -4,7 +4,7 @@ from datetime import datetime
 
 from discord.ext import commands
 
-from config import TENNIS_UPCOMING_DAYS
+from config import LIVE_DISPLAY_MODE, TENNIS_UPCOMING_DAYS
 from modules import api_provider
 from modules.discord_poster import post_new_message_to_context
 from utils.tennis_formatter import (
@@ -43,6 +43,15 @@ class Tennis(commands.Cog):
                 ctx,
                 content="No tracked tennis matches live, upcoming, or finished today.",
             )
+            return
+
+        if LIVE_DISPLAY_MODE == "embeds":
+            from modules import tennis_display
+
+            embeds = tennis_display.tennis_command_embeds(
+                live_sorted, upcoming_sorted, finished_sorted, TENNIS_UPCOMING_DAYS,
+            )
+            await post_new_message_to_context(ctx, content="**🎾 Tracked tennis**", embeds=embeds)
             return
 
         lines: list[str] = ["**Tracked tennis matches**"]

@@ -3,7 +3,7 @@ import logging
 from collections import defaultdict
 from datetime import timedelta
 from discord.ext import commands
-from config import LEAGUE_NAME_MAP
+from config import LEAGUE_NAME_MAP, LIVE_DISPLAY_MODE
 from modules import api_provider, football_memory, match_lifecycle
 from utils.time_utils import to_bot_tz, bot_now, utc_now
 from utils.event_formatter import (
@@ -357,6 +357,13 @@ class Matches(commands.Cog):
         help="List tracked football and tennis events."
     )
     async def matches(self, ctx: commands.Context):
+        if LIVE_DISPLAY_MODE == "embeds":
+            from modules import schedule_display
+
+            football, tennis, _ = await fetch_combined_matches_snapshot(self.bot.http_session)
+            embeds = schedule_display.build_schedule_embeds(football, tennis_today_lines(tennis or []))
+            await post_new_message_to_context(ctx, content=f"**Today · {bot_now():%A %d %B}**", embeds=embeds)
+            return
         content = await build_combined_matches_message_from_api(self.bot.http_session)
         await post_new_message_to_context(ctx, content=content)
 
@@ -365,6 +372,14 @@ class Matches(commands.Cog):
         help="List upcoming tracked football fixtures grouped by local date."
     )
     async def upcoming(self, ctx: commands.Context):
+        if LIVE_DISPLAY_MODE == "embeds":
+            from modules import command_embeds
+
+            fixtures = filter_upcoming_football_fixtures(await api_provider.fetch_day(self.bot.http_session), utc_now())
+            await post_new_message_to_context(
+                ctx, content="**Upcoming football**", embeds=command_embeds.upcoming_embeds(fixtures),
+            )
+            return
         content = await build_upcoming_football_message_from_api(self.bot.http_session)
         await post_new_message_to_context(ctx, content=content)
 

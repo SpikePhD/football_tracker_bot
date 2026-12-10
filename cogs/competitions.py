@@ -1,7 +1,7 @@
 # cogs/competitions.py
 import logging
 from discord.ext import commands
-from config import CONFIG_REVISION, FOLLOWED_TEAMS, SPOTLIGHT_TEAMS, TRACKED_LEAGUE_IDS, LEAGUE_NAME_MAP
+from config import CONFIG_REVISION, FOLLOWED_TEAMS, LIVE_DISPLAY_MODE, SPOTLIGHT_TEAMS, TRACKED_LEAGUE_IDS, LEAGUE_NAME_MAP
 from modules.configuration import ConfigurationError, configuration_revision
 from modules.discord_poster import post_new_message_to_context
 
@@ -42,6 +42,26 @@ class Competitions(commands.Cog):
             team["name"] for team in FOLLOWED_TEAMS
             if (team.get("espn_id"), team.get("api_football_id")) not in spotlight_keys
         )) or "None"
+        if LIVE_DISPLAY_MODE == "embeds":
+            from modules import command_embeds
+
+            warnings = []
+            missing_espn = [team["name"] for team in FOLLOWED_TEAMS if not team.get("espn_id")]
+            missing_api = [team["name"] for team in FOLLOWED_TEAMS if not team.get("api_football_id")]
+            if missing_espn:
+                warnings.append("Missing ESPN team IDs: " + ", ".join(missing_espn))
+            if missing_api:
+                warnings.append("Missing API-Football fallback team IDs: " + ", ".join(missing_api))
+            embed = command_embeds.competitions_embed(
+                sorted(names),
+                sorted(team["name"] for team in SPOTLIGHT_TEAMS),
+                [name for name in teams.split(", ") if name != "None"],
+                warnings,
+                RESTART_PENDING_NOTICE if saved_settings_differ_from_running() else None,
+            )
+            await post_new_message_to_context(ctx, embeds=[embed])
+            return
+
         message_content = (
             f"Competitions — all matches:\n{comp_list}\n\n"
             f"Spotlight teams — own match card, followed in every supported official competition:\n{spotlight}\n\n"

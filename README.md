@@ -69,6 +69,8 @@ With `"live_display_mode": "embeds"`, live football is shown as edited-in-place 
 - A new goal highlights its card or row for three minutes and, if the message has been pushed up the channel, moves it back to the bottom.
 - Finished matches show `FT`, and the card or board row is the full-time record: there is no separate result post. When every match in a message has finished, it gets a last edit and stays as the record; late corrections (a scorer filled in after the whistle) still edit it for 12 hours. A match the display never showed (for example, the bot was offline during it) still gets the classic full-time post.
 
+Tennis works the same way: a live match gets one card with a set-by-set score table, moved to the bottom of the channel when a set finishes and turned into the result at the end. The fan-facing commands (`!matches`, `!upcoming`, `!next`, `!tennis`, `!competitions`, `!commands`) reply with embeds; admin and diagnostic commands stay as text.
+
 The morning message becomes the day's schedule: spotlight matches first, then one embed per competition with matches grouped by kickoff time, and tennis only when there is some. There is one schedule message per day: a bot restart refreshes it (`bot_memory/schedule_message.json`) instead of posting the schedule again.
 
 Message IDs are kept in `bot_memory/live_display.json`, so restarts keep editing the same messages. Set the mode back to `text` and restart to return to plain messages.

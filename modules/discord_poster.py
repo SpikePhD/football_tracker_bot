@@ -244,16 +244,54 @@ async def edit_general_message(
     return None
 
 
+MAX_EMBEDS_PER_MESSAGE = 10
+MAX_EMBED_CHARS_PER_MESSAGE = 5800  # Discord allows 6000 across all embeds of one message
+
+
+def chunk_embeds(embeds: Sequence[discord.Embed]) -> list[list[discord.Embed]]:
+    """Split embeds into messages within Discord's per-message limits."""
+    chunks: list[list[discord.Embed]] = [[]]
+    size = 0
+    for embed in embeds:
+        n = len(embed)
+        if chunks[-1] and (len(chunks[-1]) >= MAX_EMBEDS_PER_MESSAGE or size + n > MAX_EMBED_CHARS_PER_MESSAGE):
+            chunks.append([])
+            size = 0
+        chunks[-1].append(embed)
+        size += n
+    return chunks
+
+
 async def post_new_message_to_context(
     ctx: commands.Context,
     content: str | None = None,
     embed: discord.Embed | None = None,
-    attachments: Sequence[discord.File] | None = None
+    attachments: Sequence[discord.File] | None = None,
+    embeds: Sequence[discord.Embed] | None = None,
 ) -> discord.Message | None:
     """
     Sends a new message in response to a command context.
-    Used by cogs.
+    Used by cogs. With `embeds`, sends them (split across messages if needed)
+    with `content` on the first message; link previews stay suppressed otherwise.
     """
+    if embeds:
+        command_name = ctx.command.name if ctx.command else "unknown command"
+        try:
+            logger.info(f"DiscordPoster: Sending embed reply for command '{command_name}' in #{ctx.channel.name}")
+            new_message = None
+            for idx, chunk in enumerate(chunk_embeds(embeds)):
+                new_message = await ctx.send(
+                    content=content if idx == 0 else None,
+                    embeds=chunk,
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
+            return new_message
+        except discord.Forbidden:
+            logger.error(f"DiscordPoster: Missing permissions to send embed reply for '{command_name}' in #{ctx.channel.name}.", exc_info=True)
+        except Exception as e:
+            logger.error(f"DiscordPoster: Failed to send embed reply for '{command_name}': {e}", exc_info=True)
+        return None
+
     if not content and not embed and (not attachments or len(attachments) == 0):
         logger.warning("DiscordPoster: post_new_message_to_context called with no content, embed, or attachments.")
         return None

@@ -19,7 +19,7 @@ import discord
 
 from config import CHANNEL_ID, LEAGUE_NAME_MAP
 from modules import api_provider, match_lifecycle, storage
-from modules.discord_poster import upsert_embed_message
+from modules.discord_poster import chunk_embeds, upsert_embed_message
 from modules.live_display import COMPETITION_COLORS, DEFAULT_COLOR
 from utils.time_utils import bot_now, to_bot_tz
 
@@ -28,8 +28,6 @@ logger = logging.getLogger(__name__)
 STATE_FILE = "schedule_message.json"
 SPOTLIGHT_COLOR = 0xF1C40F
 TENNIS_COLOR = 0x2ECC71
-MAX_EMBEDS = 10
-MAX_MESSAGE_CHARS = 5800  # Discord allows 6000 across all embeds of one message
 DESCRIPTION_LIMIT = 4000
 
 
@@ -142,24 +140,6 @@ def build_schedule_embeds(football_fixtures: list[dict], tennis_lines: list[str]
     if not embeds:
         embeds.append(discord.Embed(description="No tracked football or tennis today.", color=DEFAULT_COLOR))
     return embeds
-
-
-def _embed_chars(embed: discord.Embed) -> int:
-    return len(embed)
-
-
-def chunk_embeds(embeds: list[discord.Embed]) -> list[list[discord.Embed]]:
-    """Split embeds into messages within Discord's per-message limits."""
-    chunks: list[list[discord.Embed]] = [[]]
-    size = 0
-    for embed in embeds:
-        n = _embed_chars(embed)
-        if chunks[-1] and (len(chunks[-1]) >= MAX_EMBEDS or size + n > MAX_MESSAGE_CHARS):
-            chunks.append([])
-            size = 0
-        chunks[-1].append(embed)
-        size += n
-    return chunks
 
 
 def header_text(greeting: str) -> str:

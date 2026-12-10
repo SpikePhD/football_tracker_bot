@@ -2,10 +2,11 @@
 import logging
 from datetime import datetime, timedelta
 
-from config import CHANNEL_ID, TENNIS_FINISHED_RETENTION_HOURS, TENNIS_PRE_ANNOUNCE_HOURS
+from config import CHANNEL_ID, LIVE_DISPLAY_MODE, TENNIS_FINISHED_RETENTION_HOURS, TENNIS_PRE_ANNOUNCE_HOURS
 from modules import api_provider
 from modules.bot_mode import is_silent
-from modules.discord_poster import post_new_general_message, upsert_live_message
+from modules import tennis_display
+from modules.discord_poster import post_new_general_message, upsert_embed_message, upsert_live_message
 from modules.storage import load, save
 from utils.time_utils import bot_now, to_bot_tz
 from utils.tennis_formatter import (
@@ -160,6 +161,39 @@ def _remember_match(track_id: str, match: dict, status_short: str | None) -> dic
     return record
 
 
+async def _post_live(bot, track_id: str, match: dict) -> int | None:
+    """Post or update the live message; returns its id, or None on failure."""
+    if LIVE_DISPLAY_MODE == "embeds":
+        previous_sets = tennis_match_records.get(track_id, {}).get("set_count")
+        set_count = tennis_display.completed_sets(match)
+        # A new set starting means the previous one just finished: move the card down.
+        bump = previous_sets is not None and set_count > previous_sets
+        message_id = await upsert_embed_message(
+            bot, CHANNEL_ID, live_message_ids.get(track_id), [tennis_display.tennis_card(match)], bump=bump,
+        )
+        if message_id is not None:
+            tennis_match_records.setdefault(track_id, {})["set_count"] = set_count
+        return message_id
+    msg = await upsert_live_message(
+        bot=bot,
+        channel_id=CHANNEL_ID,
+        message_id=live_message_ids.get(track_id),
+        content=format_tennis_live_message(match),
+    )
+    return msg.id if msg is not None else None
+
+
+async def _post_final(bot, track_id: str, match: dict) -> bool:
+    """Announce the result: the live card becomes the result in embeds mode."""
+    if LIVE_DISPLAY_MODE == "embeds":
+        message_id = await upsert_embed_message(
+            bot, CHANNEL_ID, live_message_ids.get(track_id), [tennis_display.tennis_card(match)],
+        )
+        return message_id is not None
+    sent = await post_new_general_message(bot, CHANNEL_ID, content=format_tennis_final_message(match))
+    return sent is not None
+
+
 def _persist_state() -> None:
     all_ids = (
         set(tennis_match_records)
@@ -291,14 +325,9 @@ async def run_tennis_loop(
             if live_state_keys.get(track_id) == state_key:
                 continue
 
-            msg = await upsert_live_message(
-                bot=bot,
-                channel_id=CHANNEL_ID,
-                message_id=live_message_ids.get(track_id),
-                content=format_tennis_live_message(match),
-            )
-            if msg is not None:
-                live_message_ids[track_id] = msg.id
+            message_id = await _post_live(bot, track_id, match)
+            if message_id is not None:
+                live_message_ids[track_id] = message_id
                 _remember_match(track_id, match, status_short)
                 old_key = live_state_keys.get(track_id)
                 live_state_keys[track_id] = state_key
@@ -325,12 +354,7 @@ async def run_tennis_loop(
                 )
                 continue
             if track_id not in final_announced_ids:
-                sent = await post_new_general_message(
-                    bot,
-                    CHANNEL_ID,
-                    content=format_tennis_final_message(match),
-                )
-                if sent is None:
+                if not await _post_final(bot, track_id, match):
                     logger.warning(
                         "Tennis FT announcement failed for %s; leaving it pending for retry.",
                         track_id,
