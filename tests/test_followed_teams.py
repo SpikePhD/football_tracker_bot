@@ -364,6 +364,26 @@ class FollowedTeamBehaviorTests(unittest.TestCase):
             post.assert_awaited_once()
             memory.assert_awaited_once()
 
+    def test_old_results_are_recorded_without_posting(self):
+        from datetime import timedelta
+        from modules import ft_handler, match_state
+
+        cases = (
+            ("finished yesterday", timedelta(hours=20), {"updated": True, "reason": "updated"}, False),
+            ("already in football memory", timedelta(hours=2), {"updated": True, "reason": "updated_existing"}, False),
+            ("fresh result", timedelta(hours=2), {"updated": True, "reason": "updated"}, True),
+        )
+        for label, age, memory_result, should_post in cases:
+            match = self.match(status="FT")
+            match["fixture"]["date"] = (self.now - age).isoformat()
+            with self.subTest(label), tempfile.TemporaryDirectory() as tmp, \
+                 patch.object(self.provider, "enrich_fixture_events", AsyncMock(return_value=match)), \
+                 patch.object(ft_handler, "post_new_general_message", AsyncMock(return_value=SimpleNamespace(id=321))) as post, \
+                 patch.object(ft_handler, "update_match_in_memory", AsyncMock(return_value=memory_result)):
+                asyncio.run(ft_handler.process_terminal_fixture(SimpleNamespace(http_session=None), match, now_utc=self.now, memory_dir=Path(tmp)))
+                self.assertEqual(post.await_count, 1 if should_post else 0)
+                self.assertTrue(match_state.get_fixture_state("cup", memory_dir=Path(tmp))["ft_announced"])
+
     def test_explicit_next_team_lookup_is_independent_of_full_coverage(self):
         p = self.provider
         with patch.object(p, "TRACKED_LEAGUE_IDS", []), patch.object(p, "FOLLOWED_TEAMS", []), \

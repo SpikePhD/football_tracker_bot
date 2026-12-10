@@ -1,10 +1,15 @@
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import discord
 
-from config import CHANNEL_ID, LIVE_DISPLAY_MODE
+from config import (
+    CHANNEL_ID,
+    FOOTBALL_FINISHED_RETENTION_HOURS,
+    FOOTBALL_MAX_LIVE_DURATION_HOURS,
+    LIVE_DISPLAY_MODE,
+)
 from modules import match_lifecycle, match_state
 from modules.bot_mode import is_silent
 from modules.discord_poster import edit_general_message, post_new_general_message
@@ -139,6 +144,21 @@ def _fixture_fully_resolved(fixture_id: str | None, memory_dir: Path | None = No
         return False
     current = match_state.get_fixture_state(fixture_id, memory_dir=memory_dir) or {}
     return current.get("ft_announced") is True and current.get("memory_updated") is True
+
+
+def _is_old_result(match: dict, memory_result: dict | None, now_utc: datetime) -> bool:
+    """
+    True for a result that is no longer news: the match kicked off longer ago than
+    a match can last plus the finished-retention window, or football memory had
+    already stored it (so it was processed before and its state was lost).
+    """
+    if (memory_result or {}).get("reason") == "updated_existing":
+        return True
+    kickoff = match_lifecycle.fixture_kickoff_utc(match)
+    if kickoff is None:
+        return False
+    limit = timedelta(hours=FOOTBALL_MAX_LIVE_DURATION_HOURS + FOOTBALL_FINISHED_RETENTION_HOURS)
+    return now_utc - kickoff > limit
 
 
 def _shown_on_live_display(fixture_id) -> bool:
@@ -352,6 +372,20 @@ async def process_terminal_fixture(
     current = match_state.get_fixture_state(fixture_id, memory_dir=memory_dir) or {}
     ft_posted = None
     shown_on_display = False
+    old_result = False
+    if (
+        match_lifecycle.is_ft(enriched)
+        and not current.get("ft_announced")
+        and _is_old_result(enriched, memory_result, now_utc)
+    ):
+        # Never announce yesterday's news: record it as announced without posting.
+        logger.warning(
+            "Not posting FT result for fixture %s: it finished long ago or was already processed.",
+            fixture_id,
+        )
+        match_state.mark_ft_announced(fixture_id, memory_dir=memory_dir)
+        current = match_state.get_fixture_state(fixture_id, memory_dir=memory_dir) or {}
+        old_result = True
     if match_lifecycle.is_ft(enriched) and not current.get("ft_announced") and _shown_on_live_display(fixture_id):
         # The match's card or board row becomes the result; no separate FT post.
         shown_on_display = await _finalize_on_live_display(bot, enriched, fixture_id, now_utc)
@@ -376,7 +410,7 @@ async def process_terminal_fixture(
             match_state.mark_ft_announced(fixture_id, memory_dir=memory_dir)
         else:
             logger.warning("FT announcement skipped or failed for fixture %s.", fixture_id)
-    elif match_lifecycle.is_ft(enriched):
+    elif match_lifecycle.is_ft(enriched) and not old_result:
         ft_posted = "already_announced"
         ft_content = _build_ft_message(enriched, show_missing_warning=show_missing_warning)
         message_id = current.get("ft_message_id")
@@ -407,6 +441,7 @@ async def process_terminal_fixture(
         "Terminal fixture processing result: fixture_id=%s memory_update=%s ft_announcement=%s.",
         fixture_id,
         memory_result if memory_result is not None else "not_attempted",
+        "skipped_old_result" if old_result else
         "shown_on_live_display" if shown_on_display else "posted" if ft_posted is True else (
             "already_announced" if ft_posted == "already_announced"
             else ("skipped_or_failed" if ft_posted is False else "not_attempted")
