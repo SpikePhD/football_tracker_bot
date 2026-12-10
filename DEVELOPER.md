@@ -92,7 +92,6 @@ Provider identity rules:
 
 - Fixture discovery uses the full `LEAGUE_SLUG_MAP` official competition catalog. `TRACKED_LEAGUE_IDS` selects full coverage; `FOLLOWED_TEAMS` adds exact, provider-specific team-ID matches within that catalog. `api_provider.is_fixture_followed(...)` owns this rule; never compare team IDs across providers or infer them from fuzzy names.
 - Filter before active scoreboard refresh, scheduler decisions, live/FT work and match-derived memory. Persist `selection_fixture` in lifecycle state so pending FT work can be re-evaluated after restart/configuration changes. Legacy state without identity can drive recovery only under full catalog coverage until fresh discovery identifies it.
-- Dashboard team choices read existing cached standings and explicitly identified memory records. Do not introduce dashboard HTTP sessions or provider calls for this picker.
 
 - ESPN IDs are the preferred canonical fixture IDs.
 - API-Football IDs must be stored as aliases in `match_state.provider_ids` when they map to an ESPN fixture.
@@ -170,17 +169,8 @@ Configuration service:
 
 1. `modules.configuration.load_effective_config()` is the validated source of truth.
 2. Local dictionaries deep-merge; arrays/scalars replace defaults; unknown fields are rejected.
-3. Use `write_local_overrides(...)` and secret helpers for future UI writes. They validate before atomic replacement and never return full secrets.
+3. Use `write_local_overrides(...)` and secret helpers for any programmatic config writes. They validate before atomic replacement and never return full secrets.
 4. `config.py` remains the import-compatible constants facade. Runtime hot reload is intentionally unsupported.
-
-Dashboard architecture:
-
-1. `dashboard.py` runs independently from the Discord bot and serves local assets from `dashboard_static/`.
-2. `modules/dashboard_service.py` owns authenticated HTTP routes; every mutation requires CSRF and is audited.
-3. Dashboard passwords and sessions live in `modules/dashboard_auth.py`; never merge dashboard accounts with Discord owners.
-4. Configuration writes must continue through `modules.configuration.save_complete_config(...)` with revision checking.
-5. Secrets use the existing masked status and individual atomic replacement helpers only.
-6. Process actions go through the exact systemd adapter in `modules/dashboard_process.py`; do not accept service or shell commands from requests.
 
 Add runtime state:
 

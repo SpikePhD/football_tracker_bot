@@ -118,7 +118,7 @@ Auto-update:
 tail -n 100 ~/football_tracker_bot/auto_update.log
 ```
 
-`auto_update.sh` runs through cron every 15 minutes and calls `update.sh`. Every update path (cron, `!update`, the dashboard) goes through `update.sh`, which:
+`auto_update.sh` runs through cron every 15 minutes and calls `update.sh`. Every update path (cron and `!update`) goes through `update.sh`, which:
 
 1. Takes a lock (`.update.lock`), so two updates never overlap. A second one exits with code 75.
 2. Refuses to update if tracked files were edited on the Pi. Nothing is stashed or reset away: commit and push the edit, or undo it with `git checkout -- <file>`. Permission-only changes are ignored.
@@ -135,39 +135,7 @@ Discord-triggered update:
 !update
 ```
 
-`!update` (alias `!pull`) is owner-only. Without the dashboard's managed update service it runs `bash update.sh` from inside the bot process; the restart then ends that process, so the post-restart health check and rollback in step 6 only run for cron and managed updates.
-
-When the dashboard integration is installed, `!update` and the dashboard use the separate managed update service. That service runs canonical `update.sh` outside both application services and then restarts the bot and dashboard. Direct in-process updating remains only as a migration fallback when the managed service is unavailable.
-
-## 4a. Dashboard Service
-
-Install once after pulling a dashboard-capable release:
-
-```bash
-cd ~/football_tracker_bot
-bash install_dashboard.sh
-```
-
-Default services and access:
-
-```text
-marco_van_botten_dashboard.service
-marco_van_botten_update.service
-http://<pi-address>:8765
-admin / admin
-```
-
-Useful checks:
-
-```bash
-sudo systemctl status marco_van_botten_dashboard --no-pager -l
-journalctl -u marco_van_botten_dashboard -n 100 --no-pager
-sudo systemctl restart marco_van_botten_dashboard
-```
-
-The default credentials intentionally remain active until manually changed, with a persistent warning. Dashboard administrators are stored as salted scrypt hashes in `bot_memory/dashboard_users.json`. Sessions are memory-only, so a dashboard restart signs users out. Administrative actions are written without secrets to the rotating `bot_memory/logs/dashboard_audit.jsonl`.
-
-Use dashboard HTTP only on a trusted LAN/VPN. Public internet access requires an HTTPS reverse proxy; do not forward port 8765 directly from the router.
+`!update` (alias `!pull`) is owner-only. It runs `bash update.sh` from inside the bot process; the restart then ends that process, so the post-restart health check and rollback in step 6 only run for cron updates.
 
 ## 5. Configuration And State
 
@@ -240,7 +208,7 @@ One awake football check uses one rolling provider snapshot for scheduler decisi
 
 ESPN refreshes are active-targeted. Full discovery across all configured leagues remains every 30 minutes for current/future provider dates and every 6 hours for past dates. Between discoveries, the existing live freshness interval refreshes only leagues with live, near-kickoff, unresolved FT, or late-event-repair work. This retains competition discovery and cross-midnight coverage while avoiding all-league fan-out every minute. Provider health snapshots expose daily `full_discovery`, `active_refresh`, and `total` league-request counts.
 
-Tennis follows the same discovery/targeting principle. A cold or periodic discovery makes eight ESPN requests (ATP/WTA across default, yesterday, today, and tomorrow). Between discoveries, one request is made for each distinct known tour/date pair. Failed sources retain recent successful data for up to twice the discovery interval. `!api` and dashboard health report tennis discovery, targeted, success, timeout, HTTP-error, and other-error counters for the local day/process.
+Tennis follows the same discovery/targeting principle. A cold or periodic discovery makes eight ESPN requests (ATP/WTA across default, yesterday, today, and tomorrow). Between discoveries, one request is made for each distinct known tour/date pair. Failed sources retain recent successful data for up to twice the discovery interval. `!api` reports tennis discovery, targeted, success, timeout, HTTP-error, and other-error counters for the local day/process.
 
 Unannounced tennis finals remain eligible for retry for `operations.tennis_finished_retention_hours`, including matches that cross local midnight. A failed Discord send is not recorded as announced. Tennis live-message IDs and final deduplication survive service restarts; old list-based tennis state is migrated automatically on first load.
 

@@ -19,7 +19,7 @@ from modules.storage import save_json_path, save_text_path
 DEFAULT_CONFIG_PATH = Path("config.json")
 LOCAL_CONFIG_PATH = Path("config.local.json")
 ENV_PATH = Path(".env")
-# Tests set this so the host's dashboard overrides (config.local.json) cannot
+# Tests set this so the host's local overrides (config.local.json) cannot
 # change what the suite sees. Without it, a Pi with competitions turned off
 # fails tests that assume the committed defaults.
 IGNORE_LOCAL_CONFIG_ENV = "BOT_IGNORE_LOCAL_CONFIG"

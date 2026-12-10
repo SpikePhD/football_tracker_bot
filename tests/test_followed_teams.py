@@ -316,37 +316,5 @@ class FollowedTeamBehaviorTests(unittest.TestCase):
             self.assertIn("eng.fa", fetch.await_args.args[2])
 
 
-class TeamCatalogTests(unittest.TestCase):
-    def test_live_fixture_cache_populates_picker_on_older_installations(self):
-        from modules import team_catalog
-
-        memory = {"teams": {"359": {"name": "Ambiguous old record"}}, "matches": {}}
-        state = {"fixtures": {
-            "known": {"selection_fixture": {
-                "provider": "espn", "teams": {"home": {"id": "359", "name": "Arsenal"}},
-            }},
-            "legacy": {"provider": "espn", "fixture_id": "unknown-team-identity"},
-        }}
-        with patch.object(team_catalog.storage, "load", side_effect=[memory, state]):
-            choices = team_catalog.cached_team_choices()
-        self.assertEqual(choices, [{"name": "Arsenal", "espn_id": "359", "api_football_id": None}])
-
-    def test_cached_choices_preserve_provider_provenance_and_ignore_ambiguous_history(self):
-        from modules.team_catalog import teams_from_memory
-
-        memory = {
-            "leagues": {"39": {"standings": [{"team_id": 359, "name": "Arsenal"}]}},
-            "teams": {"999": {"name": "Ambiguous old record"}},
-            "matches": {
-                "old": {"home": {"id": "777", "name": "Unknown provider"}},
-                "new": {"provider": "api_football", "home": {"id": 42, "name": "Arsenal"}},
-            },
-        }
-        self.assertEqual(teams_from_memory(memory), [
-            {"name": "Arsenal", "espn_id": None, "api_football_id": "42"},
-            {"name": "Arsenal", "espn_id": "359", "api_football_id": None},
-        ])
-
-
 if __name__ == "__main__":
     unittest.main()

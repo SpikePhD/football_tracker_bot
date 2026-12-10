@@ -97,8 +97,8 @@ def _load_provider_team_aliases(raw: dict) -> dict[str, str]:
 
 _PUBLIC = _load_public_config()
 # Fingerprint of the settings this process loaded. Settings are read once at
-# import, so a later dashboard save only applies after a restart; comparing this
-# with the saved files' revision tells the dashboard and !competitions that.
+# import, so a later edit to config.json/config.local.json only applies after a
+# restart; comparing this with the saved files' revision tells !competitions that.
 CONFIG_REVISION = configuration_revision(_PUBLIC)
 
 bot_cfg = _expect(_PUBLIC, "bot", dict)

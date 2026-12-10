@@ -1,8 +1,7 @@
 #!/bin/bash
 # update.sh — the one script that deploys new bot code on the Raspberry Pi.
 #
-# Every update path calls this script: the cron job (auto_update.sh), !update,
-# and the dashboard's managed update service (scripts/managed_update.sh).
+# Every update path calls this script: the cron job (auto_update.sh) and !update.
 #
 # What it does, in order:
 #   1. Takes a lock so two updates can never run at the same time.
@@ -13,15 +12,14 @@
 #      changed, and creates any missing bot_memory/ defaults.
 #   5. Runs the test suite. If it fails, the old commit is restored and the
 #      running bot is left untouched.
-#   6. Restarts the service(s) and checks they stay up. If the bot does not stay
+#   6. Restarts the service and checks they stay up. If the bot does not stay
 #      up, the old commit is restored and the bot is restarted on it.
 #
 # Usage: bash update.sh
 # Environment switches:
 #   SKIP_TESTS=1         deploy without running the test suite (emergencies only)
 #   FORCE_RESTART=1      restart the bot even when there is no new commit
-#   RESTART_DASHBOARD=1  also restart DASHBOARD_SERVICE_NAME (managed updates)
-#   SKIP_SERVICE_RESTART=1  update files only; the caller restarts the services
+#   SKIP_SERVICE_RESTART=1  update files only; the caller restarts the service
 #   FORCE_RETRY=1        retry a commit that was rolled back before
 #
 # Exit codes: 0 success or already up to date, 1 failed (old commit restored),
@@ -55,7 +53,6 @@ load_env_file_safely .env.deploy
 
 : "${SERVICE_NAME:?SERVICE_NAME must be set in .env.deploy}"
 : "${GIT_BRANCH:=main}"
-: "${DASHBOARD_SERVICE_NAME:=marco_van_botten_dashboard}"
 
 VENV_PYTHON="$BOT_DIR/.venv/bin/python"
 VENV_PIP="$BOT_DIR/.venv/bin/pip"
@@ -99,10 +96,6 @@ restart_services() {
     fi
     log "Restarting $SERVICE_NAME..."
     sudo systemctl restart "$SERVICE_NAME"
-    if [ "${RESTART_DASHBOARD:-0}" = "1" ]; then
-        log "Restarting $DASHBOARD_SERVICE_NAME..."
-        sudo systemctl restart "$DASHBOARD_SERVICE_NAME"
-    fi
 }
 
 # The bot counts as healthy when it is active a few seconds after the restart

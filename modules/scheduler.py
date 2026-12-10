@@ -195,23 +195,6 @@ def get_tennis_scheduler_status() -> dict:
     return dict(_tennis_scheduler_state)
 
 
-def write_dashboard_health_snapshot() -> None:
-    """Publish a safe cross-process snapshot for the dashboard."""
-    from cogs.version import get_version_info
-    from config import CONFIG_REVISION
-    from modules.dashboard_health import write_bot_health
-
-    write_bot_health(
-        commit=get_version_info(),
-        provider=api_provider.get_status(),
-        tennis_provider=api_provider.get_tennis_status(),
-        football_scheduler=get_football_scheduler_status(),
-        tennis_scheduler=get_tennis_scheduler_status(),
-        mode=get_mode(),
-        config_revision=CONFIG_REVISION,
-    )
-
-
 def _next_scheduled_football_wake(matches: list[dict], now_utc: datetime) -> tuple[datetime, datetime] | tuple[None, None]:
     now_utc = now_utc.astimezone(timezone.utc)
     candidates = []
@@ -681,11 +664,6 @@ async def run_operations_loop(bot) -> None:
                     wake_reason="error_recovery",
                     wake_reason_detail=str(e),
                 )
-
-        try:
-            write_dashboard_health_snapshot()
-        except Exception as exc:
-            logger.warning("Could not update dashboard health snapshot: %s", exc)
 
         next_due = min(next_daily_check, next_football_check, next_tennis_check)
         await asyncio.sleep(max(1, (next_due - utc_now()).total_seconds()))

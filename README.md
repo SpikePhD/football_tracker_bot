@@ -25,11 +25,21 @@ Default football coverage includes Serie A, Coppa Italia, Supercoppa Italiana, P
 
 ### Following teams across competitions
 
-In the dashboard's **Football & Tennis** page, **Competitions: follow all matches** selects complete competition coverage. **Followed teams** adds their matches in every supported official competition, even when that competition is unchecked. For example, leave Premier League checked, follow Arsenal, and uncheck FA Cup to keep every Premier League match plus Arsenal's FA Cup matches. Matches qualifying both ways appear once. Friendlies are excluded from the official competition catalog.
+`tracking.tracked_league_ids` selects complete competition coverage. `tracking.followed_teams` adds a team's matches in every supported official competition, even when that competition is not tracked. For example, track the Premier League, follow Arsenal, and leave the FA Cup untracked to keep every Premier League match plus Arsenal's FA Cup matches. Matches qualifying both ways appear once. Friendlies are excluded from the official competition catalog.
 
-Search the cached team picker or enter verified provider IDs manually. Cached choices come from ESPN standings and provider-identified team/match memory; refresh football memory with `!refresh_memory` if needed. ESPN and API-Football IDs are separate identities: selecting an ESPN team does not infer its API-Football ID from a name. Add the corresponding API-Football ID for fallback coverage. Missing IDs are shown explicitly; full competition coverage still applies regardless of team IDs.
+Add followed teams to `config.local.json` with verified provider IDs:
 
-Use **Save and Restart** to apply changes. Upgrades preserve existing competition selections and start with no followed teams. You can uncheck every competition to follow teams only. `!competitions` lists both settings; explicit `!next <team>` queries remain available independently.
+```json
+{
+  "tracking": {
+    "followed_teams": [{"name": "Arsenal", "espn_id": "359", "api_football_id": "42"}]
+  }
+}
+```
+
+ESPN and API-Football IDs are separate identities: an ESPN ID does not imply the API-Football ID. Each team needs at least one of them; add the API-Football ID for fallback coverage. Full competition coverage still applies regardless of team IDs.
+
+Restart the service to apply changes. Upgrades preserve existing competition selections and start with no followed teams. You can track no competitions to follow teams only. `!competitions` lists both settings; explicit `!next <team>` queries remain available independently.
 
 The equivalent configuration fields are `tracking.tracked_league_ids` (full coverage) and `tracking.followed_teams` (objects with `name`, `espn_id`, and `api_football_id`). Provider IDs are positive numeric strings, or `null` when unknown; each team needs at least one. `tracking.league_slug_map` and `league_name_map` remain the supported competition catalog: keep cup entries there when turning off their full coverage. Runtime configuration changes belong in `config.local.json`.
 
@@ -100,8 +110,8 @@ The repository uses a layered configuration split:
 
 - `.env` - secrets only (`BOT_TOKEN`, `API_KEY`, `LLM_API_KEY`)
 - `config.json` - committed non-secret defaults
-- `config.local.json` - optional Git-ignored host overrides written by the dashboard
-- `.env.deploy` - deployment and dashboard process settings
+- `config.local.json` - optional Git-ignored host overrides, edited by hand
+- `.env.deploy` - deployment settings used by the shell scripts
 
 Objects in `config.local.json` are deep-merged over defaults; arrays and scalar values replace their defaults. All settings are validated before startup or an atomic local save, and changes require a service restart. Existing deployments may temporarily keep `CHANNEL_ID` in `.env` until a local `discord.channel_id` override is saved.
 
@@ -127,32 +137,6 @@ Important `config.json` sections:
 - `memory` - football memory freshness and ESPN cache settings
 - `llm` - non-secret assistant endpoint, model, and persona prompt
 - `search` - trusted domains for football web search
-
-## Configuration Dashboard
-
-The dashboard is a separate `aiohttp` process, so a dashboard failure or restart does not stop match tracking. It provides guided configuration, advanced JSON editing, masked secret replacement, Discord-owner and dashboard-account administration, runtime mode and morning-schedule controls, service health, sanitized logs, restart/update actions, and a redacted audit history.
-
-For an existing Raspberry Pi installation, first update the bot normally, then run once over SSH:
-
-```bash
-cd ~/football_tracker_bot
-bash install_dashboard.sh
-```
-
-Open `http://192.168.8.150:8765` (using the Pi's actual address if different) and sign in with lowercase `admin` / `admin`. This requested bootstrap password remains usable until changed and therefore produces a persistent critical warning. New passwords must contain at least 10 characters.
-
-The default listener is `0.0.0.0:8765`. Plain HTTP is for a trusted LAN or VPN only. Do not expose the port directly to the public internet; place it behind an HTTPS reverse proxy first. Dashboard accounts are deliberately separate from Discord owner IDs.
-
-The relevant `.env.deploy` settings are:
-
-```text
-DASHBOARD_HOST=0.0.0.0
-DASHBOARD_PORT=8765
-DASHBOARD_SERVICE_NAME=marco_van_botten_dashboard
-UPDATE_SERVICE_NAME=marco_van_botten_update
-```
-
-On a non-systemd host, run `.venv/bin/python dashboard.py` (or the equivalent virtual-environment Python). Configuration, authentication, logs, and runtime-file controls work normally; restart and managed-update controls report that they are unavailable.
 
 Key `operations` timezone/display/lifecycle settings:
 

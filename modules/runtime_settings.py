@@ -1,4 +1,4 @@
-"""Shared, atomic runtime settings used by Discord commands and the dashboard."""
+"""Shared, atomic runtime settings used by Discord commands."""
 
 from __future__ import annotations
 
