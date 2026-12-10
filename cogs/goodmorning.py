@@ -7,8 +7,9 @@ import re
 
 from discord.ext import commands, tasks
 
-from cogs.matches import fetch_combined_matches_snapshot
-from config import CHANNEL_ID, OPERATIONS_TIMEZONE
+from cogs.matches import fetch_combined_matches_snapshot, tennis_today_lines
+from config import CHANNEL_ID, LIVE_DISPLAY_MODE, OPERATIONS_TIMEZONE
+from modules import schedule_display
 from modules.bot_mode import get_mode, is_verbose
 from modules.discord_poster import post_new_general_message, post_new_message_to_context
 from modules.admin import is_operator
@@ -47,6 +48,24 @@ def _parse_time(time_str: str) -> tuple[int, int]:
     return hour, minute
 
 
+async def post_daily_schedule(bot, greeting: str, *, refresh: bool) -> bool:
+    """
+    Post today's schedule and seed live/FT dedupe from it. In embeds mode there is
+    one schedule message per day; refresh=True edits it if it already exists.
+    """
+    football_fixtures, tennis_matches, snapshot = await fetch_combined_matches_snapshot(bot.http_session)
+    if LIVE_DISPLAY_MODE == "embeds":
+        ok = await schedule_display.post_schedule(
+            bot, greeting, football_fixtures, tennis_today_lines(tennis_matches or []), refresh=refresh,
+        )
+    else:
+        ok = await post_new_general_message(bot, CHANNEL_ID, content=f"{greeting}\n\n{snapshot}") is not None
+    if ok:
+        seed_already_announced_ft(football_fixtures)
+        seed_already_posted(football_fixtures)
+    return ok
+
+
 class GoodMorning(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
@@ -76,15 +95,7 @@ class GoodMorning(commands.Cog):
             return
 
         try:
-            football_fixtures, _, snapshot = await fetch_combined_matches_snapshot(self.bot.http_session)
-            content = (
-                f"{get_greeting()}\n\n"
-                f"{snapshot}"
-            )
-            sent = await post_new_general_message(self.bot, CHANNEL_ID, content=content)
-            if sent is not None:
-                seed_already_announced_ft(football_fixtures)
-                seed_already_posted(football_fixtures)
+            await post_daily_schedule(self.bot, get_greeting(), refresh=False)
             logger.info(f"Morning message sent at {now.strftime('%H:%M')} {OPERATIONS_TIMEZONE}.")
         except Exception as e:
             logger.error(f"GoodMorning: failed to send message: {e}", exc_info=True)
@@ -100,6 +111,7 @@ class GoodMorning(commands.Cog):
             "Configure the scheduled morning message.\n"
             "  !goodmorning ON HH:MM - enable at given configured bot time\n"
             "  !goodmorning OFF - disable\n"
+            "  !goodmorning NOW - post or refresh today's schedule\n"
             "  !goodmorning - show current setting"
         ),
     )
@@ -133,6 +145,14 @@ class GoodMorning(commands.Cog):
             return
 
         action = action.upper()
+        if action == "NOW":
+            if LIVE_DISPLAY_MODE != "embeds":
+                await post_new_message_to_context(ctx, content="`!goodmorning NOW` needs live_display_mode `embeds`.")
+                return
+            if not await post_daily_schedule(self.bot, get_greeting(), refresh=True):
+                await post_new_message_to_context(ctx, content="Could not post today's schedule; check the bot log.")
+            return
+
         if action == "OFF":
             cfg["enabled"] = False
             _save(cfg)

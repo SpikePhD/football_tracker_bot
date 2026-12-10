@@ -244,24 +244,14 @@ def build_upcoming_football_message(fixtures: list) -> str:
     )
 
 
-def build_tennis_section(matches: list) -> str:
-    lines = ["**Tennis**"]
-    if not matches:
-        lines.append("No tracked tennis matches live, upcoming, or finished today.")
-        return "\n".join(lines)
-
-    # Only include matches that are actually today (live, upcoming today, or finished today)
+def tennis_today_lines(matches: list) -> list[str]:
+    """Snapshot lines for tennis that is live, upcoming today, or finished today."""
     live = sorted(
         [m for m in matches if m.get("status", {}).get("short") == "LIVE"],
         key=lambda m: m.get("start_time") or "",
     )
-    # Only show upcoming matches that are scheduled for TODAY
     upcoming = sorted(
-        [
-            m for m in matches
-            if m.get("status", {}).get("short") == "NS"
-            and _is_tennis_today(m)
-        ],
+        [m for m in matches if m.get("status", {}).get("short") == "NS" and _is_tennis_today(m)],
         key=lambda m: m.get("start_time") or "",
     )
     finished_today = sorted(
@@ -274,18 +264,16 @@ def build_tennis_section(matches: list) -> str:
         key=lambda m: m.get("start_time") or "",
         reverse=True,
     )
+    return [format_tennis_snapshot_line(match) for match in live + upcoming + finished_today]
 
-    if not (live or upcoming or finished_today):
+
+def build_tennis_section(matches: list) -> str:
+    lines = ["**Tennis**"]
+    today = tennis_today_lines(matches or [])
+    if not today:
         lines.append("No tracked tennis matches live, upcoming, or finished today.")
         return "\n".join(lines)
-
-    for match in live:
-        lines.append(format_tennis_snapshot_line(match))
-    for match in upcoming:
-        lines.append(format_tennis_snapshot_line(match))
-    for match in finished_today:
-        lines.append(format_tennis_snapshot_line(match))
-
+    lines.extend(today)
     return "\n".join(lines)
 
 

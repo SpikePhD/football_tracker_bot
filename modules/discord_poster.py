@@ -288,6 +288,7 @@ async def upsert_embed_message(
     embeds: list[discord.Embed],
     *,
     bump: bool = False,
+    content: str | None = None,
 ) -> int | None:
     """
     Create or update a live display message made of embeds; return its message ID.
@@ -326,13 +327,13 @@ async def upsert_embed_message(
 
         if message_id is not None:
             try:
-                await channel.get_partial_message(message_id).edit(content=None, embeds=embeds, allowed_mentions=no_mentions)
+                await channel.get_partial_message(message_id).edit(content=content, embeds=embeds, allowed_mentions=no_mentions)
                 logger.info(f"DiscordPoster: Edited live display {message_id} in #{channel.name}")
                 return message_id
             except discord.NotFound:
                 logger.warning(f"DiscordPoster: Live display {message_id} disappeared in #{channel.name}; sending new.")
 
-        created = await channel.send(embeds=embeds, allowed_mentions=no_mentions)
+        created = await channel.send(content=content, embeds=embeds, allowed_mentions=no_mentions)
         logger.info(f"DiscordPoster: Created live display {created.id} in #{channel.name}")
         return created.id
     except discord.Forbidden:
