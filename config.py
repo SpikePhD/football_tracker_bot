@@ -4,7 +4,7 @@ import unicodedata
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from dotenv import load_dotenv
-from modules.configuration import configuration_revision, load_effective_config
+from modules.configuration import configuration_revision, effective_followed_teams, load_effective_config
 
 load_dotenv()
 
@@ -118,7 +118,10 @@ BOT_OWNER_IDS = frozenset(int(owner["id"]) for owner in BOT_OWNER_USERS)
 
 TRACKED_TENNIS_PLAYERS = _expect(tracking_cfg, "tennis_players", list, "tracking")
 TRACKED_LEAGUE_IDS = _expect(tracking_cfg, "tracked_league_ids", list, "tracking")
-FOLLOWED_TEAMS = _expect(tracking_cfg, "followed_teams", list, "tracking")
+_expect(tracking_cfg, "followed_teams", list, "tracking")
+# Teams that get their own live match card. They are always followed as well.
+SPOTLIGHT_TEAMS = _expect(tracking_cfg, "spotlight_teams", list, "tracking")
+FOLLOWED_TEAMS = effective_followed_teams(tracking_cfg)
 
 league_name_map_raw = _expect(tracking_cfg, "league_name_map", dict, "tracking")
 LEAGUE_NAME_MAP = {int(k): str(v) for k, v in league_name_map_raw.items()}

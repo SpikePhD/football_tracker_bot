@@ -85,6 +85,63 @@ class FollowedTeamConfigurationTests(unittest.TestCase):
         self.assertEqual(fields["tracking.tracked_league_ids"]["editor"], "competitions")
 
 
+
+class SpotlightTeamConfigurationTests(unittest.TestCase):
+    def setUp(self):
+        self.base = json.loads(Path("config.example.json").read_text(encoding="utf-8-sig"))
+        self.milan = {"name": "AC Milan", "espn_id": "103", "api_football_id": "489"}
+        self.arsenal = {"name": "Arsenal", "espn_id": "359", "api_football_id": "42"}
+
+    def test_spotlight_teams_default_empty_and_validate_like_followed_teams(self):
+        from modules.configuration import ConfigurationError, validate_config
+
+        self.assertEqual(self.base["tracking"]["spotlight_teams"], [])
+        cfg = deepcopy(self.base)
+        cfg["tracking"]["spotlight_teams"] = [self.milan]
+        validate_config(cfg)
+        for teams in ([{**self.milan, "espn_id": 103}],
+                      [{"name": "AC Milan", "espn_id": None, "api_football_id": None}],
+                      [self.milan, {**self.milan, "name": "Milan again"}],
+                      [{**self.milan, "colour": "red"}]):
+            with self.subTest(teams=teams), self.assertRaises(ConfigurationError):
+                bad = deepcopy(self.base)
+                bad["tracking"]["spotlight_teams"] = teams
+                validate_config(bad)
+
+    def test_a_team_may_be_both_followed_and_spotlighted(self):
+        from modules.configuration import validate_config
+
+        cfg = deepcopy(self.base)
+        cfg["tracking"]["followed_teams"] = [self.milan]
+        cfg["tracking"]["spotlight_teams"] = [self.milan]
+        validate_config(cfg)
+
+    def test_spotlight_teams_are_always_followed_once(self):
+        from modules.configuration import effective_followed_teams
+
+        tracking = {"followed_teams": [self.arsenal], "spotlight_teams": [self.milan, self.arsenal]}
+        self.assertEqual(effective_followed_teams(tracking), [self.arsenal, self.milan])
+        self.assertEqual(effective_followed_teams({"followed_teams": [], "spotlight_teams": [self.milan]}), [self.milan])
+
+    def test_running_config_follows_spotlight_teams(self):
+        import config
+        from modules.configuration import effective_followed_teams
+
+        self.assertEqual(config.FOLLOWED_TEAMS, effective_followed_teams(config.tracking_cfg))
+        self.assertEqual(config.SPOTLIGHT_TEAMS, config.tracking_cfg["spotlight_teams"])
+
+    def test_spotlight_team_matches_are_selected_outside_tracked_competitions(self):
+        from modules import api_provider
+
+        fa_cup_match = {"provider": "espn", "league": {"id": 45},
+                        "teams": {"home": {"id": "103"}, "away": {"id": "999"}}}
+        with patch.object(api_provider, "TRACKED_LEAGUE_IDS", [39]), \
+             patch.object(api_provider, "FOLLOWED_TEAMS", [self.milan]):
+            self.assertTrue(api_provider.is_fixture_followed(fa_cup_match))
+        with patch.object(api_provider, "TRACKED_LEAGUE_IDS", [39]), \
+             patch.object(api_provider, "FOLLOWED_TEAMS", []):
+            self.assertFalse(api_provider.is_fixture_followed(fa_cup_match))
+
 class FollowedTeamBehaviorTests(unittest.TestCase):
     def setUp(self):
         from modules import api_provider

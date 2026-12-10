@@ -43,6 +43,23 @@ Restart the service to apply changes. Upgrades preserve existing competition sel
 
 The equivalent configuration fields are `tracking.tracked_league_ids` (full coverage) and `tracking.followed_teams` (objects with `name`, `espn_id`, and `api_football_id`). Provider IDs are positive numeric strings, or `null` when unknown; each team needs at least one. `tracking.league_slug_map` and `league_name_map` remain the supported competition catalog: keep cup entries there when turning off their full coverage. Runtime configuration changes belong in `config.local.json`.
 
+### Spotlight teams
+
+`tracking.spotlight_teams` is a short list of the most important teams, in the same format as `followed_teams`. Spotlight teams are always followed in every supported official competition, so there is no need to list them twice. They are reserved for the richer live display: their matches get a dedicated match card, while other matches share a per-competition board.
+
+```json
+{
+  "tracking": {
+    "spotlight_teams": [
+      {"name": "AC Milan", "espn_id": "103", "api_football_id": "489"},
+      {"name": "Arsenal", "espn_id": "359", "api_football_id": "42"}
+    ]
+  }
+}
+```
+
+`!competitions` lists spotlight teams separately from other followed teams.
+
 ## Data Providers
 
 Football data flows through `modules/api_provider.py`.

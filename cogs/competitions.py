@@ -1,7 +1,7 @@
 # cogs/competitions.py
 import logging
 from discord.ext import commands
-from config import CONFIG_REVISION, FOLLOWED_TEAMS, TRACKED_LEAGUE_IDS, LEAGUE_NAME_MAP
+from config import CONFIG_REVISION, FOLLOWED_TEAMS, SPOTLIGHT_TEAMS, TRACKED_LEAGUE_IDS, LEAGUE_NAME_MAP
 from modules.configuration import ConfigurationError, configuration_revision
 from modules.discord_poster import post_new_message_to_context
 
@@ -36,10 +36,16 @@ class Competitions(commands.Cog):
                  for lid in TRACKED_LEAGUE_IDS]
 
         comp_list = ", ".join(sorted(names)) if names else "None"
-        teams = ", ".join(sorted(team["name"] for team in FOLLOWED_TEAMS)) or "None"
+        spotlight_keys = {(team.get("espn_id"), team.get("api_football_id")) for team in SPOTLIGHT_TEAMS}
+        spotlight = ", ".join(sorted(team["name"] for team in SPOTLIGHT_TEAMS)) or "None"
+        teams = ", ".join(sorted(
+            team["name"] for team in FOLLOWED_TEAMS
+            if (team.get("espn_id"), team.get("api_football_id")) not in spotlight_keys
+        )) or "None"
         message_content = (
             f"Competitions — all matches:\n{comp_list}\n\n"
-            f"Followed teams — every supported official competition:\n{teams}\n\n"
+            f"Spotlight teams — own match card, followed in every supported official competition:\n{spotlight}\n\n"
+            f"Other followed teams — every supported official competition:\n{teams}\n\n"
             "Other catalog competitions include only matches involving followed teams. Friendlies are excluded."
         )
         missing_espn = [team["name"] for team in FOLLOWED_TEAMS if not team.get("espn_id")]
