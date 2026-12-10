@@ -17,6 +17,20 @@ os.environ.setdefault("CHANNEL_ID", "123456789")
 
 class UtcFootballLifecycleTests(unittest.TestCase):
 
+    def setUp(self):
+        # Fixtures here carry fixed 2026 dates while the clock is real, so keep only the
+        # "already in football memory" half of the old-result rule (the age half is
+        # covered in test_followed_teams).
+        from modules import ft_handler
+
+        old_rule = patch.object(
+            ft_handler,
+            "_is_old_result",
+            side_effect=lambda match, memory_result, now_utc: (memory_result or {}).get("reason") == "updated_existing",
+        )
+        old_rule.start()
+        self.addCleanup(old_rule.stop)
+
     def test_time_helpers_use_configured_timezone_for_display_only(self):
         import config
         from utils import time_utils
