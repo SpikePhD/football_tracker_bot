@@ -23,6 +23,8 @@ ENV_PATH = Path(".env")
 # change what the suite sees. Without it, a Pi with competitions turned off
 # fails tests that assume the committed defaults.
 IGNORE_LOCAL_CONFIG_ENV = "BOT_IGNORE_LOCAL_CONFIG"
+# "embeds": spotlight cards plus per-competition boards; "text": one plain message per match.
+LIVE_DISPLAY_MODES = ("embeds", "text")
 SECRET_NAMES = ("BOT_TOKEN", "API_KEY", "LLM_API_KEY")
 _DYNAMIC_OBJECT_PATHS = {
     "tracking.league_name_map",
@@ -42,6 +44,9 @@ _FIELD_DESCRIPTIONS = {
     ),
     "operations.live_update_edit_window_messages": (
         "Number of recent channel messages searched before a fresh live update is posted."
+    ),
+    "operations.live_display_mode": (
+        "How live football is shown: embeds (spotlight cards and competition boards) or text (one plain message per match)."
     ),
     "operations.tennis_pre_announce_hours": "Lead time in hours for the early tennis start-watch phase.",
     "operations.tennis_early_watch_poll_interval_sec": "Polling interval while a scheduled match is in early start watch.",
@@ -325,7 +330,7 @@ def validate_config(cfg: dict) -> dict:
         "tennis_full_discovery_interval_sec", "tennis_idle_discovery_interval_sec",
         "tennis_post_start_watch_hours",
         "tennis_finished_retention_hours", "live_update_edit_window_messages",
-        "api_provider",
+        "live_display_mode", "api_provider",
     }, "operations")
     timezone_name = _required(operations, "timezone", str, "operations")
     try:
@@ -353,6 +358,10 @@ def validate_config(cfg: dict) -> dict:
         "live_update_edit_window_messages": 1,
     }.items():
         _positive_int(operations, key, "operations", minimum)
+    if operations.get("live_display_mode") not in LIVE_DISPLAY_MODES:
+        raise ConfigurationError(
+            "operations.live_display_mode must be one of: " + ", ".join(LIVE_DISPLAY_MODES) + "."
+        )
     if not (
         operations["tennis_early_watch_poll_interval_sec"]
         >= operations["tennis_imminent_poll_interval_sec"]

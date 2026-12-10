@@ -4,8 +4,8 @@ import logging
 import asyncio
 from datetime import timedelta
 
-from config import CHANNEL_ID
-from modules import api_provider, match_lifecycle, match_state
+from config import CHANNEL_ID, LIVE_DISPLAY_MODE
+from modules import api_provider, live_display, match_lifecycle, match_state
 from modules.bot_mode import is_silent
 from utils.time_utils import bot_now, utc_now
 from utils.event_formatter import (
@@ -133,6 +133,15 @@ def _reset_empty_live_log_state() -> None:
     _last_empty_live_log_at = None
 
 
+async def _flush_live_display(bot, now_utc) -> None:
+    if LIVE_DISPLAY_MODE != "embeds":
+        return
+    try:
+        await live_display.flush(bot, now_utc)
+    except Exception as exc:
+        logger.error("Live display flush failed: %s", exc, exc_info=True)
+
+
 def seed_already_posted(fixtures: list) -> None:
     """
     Pre-populate live dedupe state with the current snapshot of any in-progress
@@ -187,6 +196,7 @@ async def run_live_loop(bot, *, matches=None, now_utc=None):
             _log_empty_live_result(now, now_utc)
             _cleanup_missing_live_state(set(), now)
             prune_live_state(now_utc)
+            await _flush_live_display(bot, now_utc)
             return
         _reset_empty_live_log_state()
 
@@ -305,6 +315,18 @@ async def run_live_loop(bot, *, matches=None, now_utc=None):
                 else:
                     _regression_hold.pop(match_id, None)
 
+            if LIVE_DISPLAY_MODE == "embeds":
+                # Cards and boards redraw from every poll (the minute ticks); flush() posts changes.
+                live_display.observe(enriched, now_utc=now_utc)
+                live_state_keys[match_id] = state_key
+                _last_observed[match_id] = {
+                    "home": int(score.get("home") or 0),
+                    "away": int(score.get("away") or 0),
+                    "elapsed": elapsed if isinstance(elapsed, int) else None,
+                    "events_count": len(events),
+                }
+                continue
+
             previous_state = live_state_keys.get(match_id)
             if previous_state == state_key:
                 _last_observed[match_id] = {
@@ -367,6 +389,8 @@ async def run_live_loop(bot, *, matches=None, now_utc=None):
                 }
                 safe_line_content = line_content.encode("ascii", "backslashreplace").decode("ascii")
                 logger.info(f"Live update upserted for match {match_id}: {safe_line_content}")
+
+        await _flush_live_display(bot, now_utc)
 
         # Clean volatile live maps when a match is no longer live, after grace window.
         _cleanup_missing_live_state(seen_live_ids, now)

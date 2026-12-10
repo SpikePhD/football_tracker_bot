@@ -129,6 +129,7 @@
     "tennis_post_start_watch_hours": 4,
     "tennis_finished_retention_hours": 24,
     "live_update_edit_window_messages": 100,
+    "live_display_mode": "text",
     "api_provider": {
       "failure_threshold": 3,
       "retry_interval_sec": 600,

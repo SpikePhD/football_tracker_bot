@@ -146,6 +146,18 @@ def _normalize_details(details: list, team_id_to_name: dict) -> list:
 
 # ── Event normalization ───────────────────────────────────────────────────────
 
+def _team_display_fields(competitor: dict) -> dict:
+    """Optional presentation fields for live cards; absent values are omitted."""
+    team = competitor.get("team", {}) or {}
+    fields = {
+        "short_name": team.get("shortDisplayName"),
+        "abbreviation": team.get("abbreviation"),
+        "color": team.get("color"),
+        "logo": team.get("logo"),
+    }
+    return {key: value for key, value in fields.items() if value}
+
+
 def _normalize_event(espn_event: dict, league_id: int) -> dict | None:
     """Convert a single ESPN event dict to the normalized match format."""
     try:
@@ -232,8 +244,8 @@ def _normalize_event(espn_event: dict, league_id: int) -> dict | None:
                 },
             },
             "teams": {
-                "home": {"id": home_team_id, "name": home_team_name},
-                "away": {"id": away_team_id, "name": away_team_name},
+                "home": {"id": home_team_id, "name": home_team_name, **_team_display_fields(home)},
+                "away": {"id": away_team_id, "name": away_team_name, **_team_display_fields(away)},
             },
             "goals": {
                 "home": home_score,

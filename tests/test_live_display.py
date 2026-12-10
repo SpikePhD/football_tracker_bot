@@ -1,0 +1,274 @@
+import asyncio
+import os
+import unittest
+from copy import deepcopy
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+os.environ.setdefault("BOT_TOKEN", "test-token")
+os.environ["BOT_IGNORE_LOCAL_CONFIG"] = "1"
+os.environ.setdefault("API_KEY", "test-api-key")
+
+import discord
+
+from modules import api_provider, live_display
+
+T0 = datetime(2026, 12, 10, 18, 0, tzinfo=timezone.utc)
+MILAN = {"name": "AC Milan", "espn_id": "103", "api_football_id": "489"}
+
+
+def match(fixture_id, home, away, score=(0, 0), *, league_id=3, elapsed=30, status="1H",
+          home_id=None, away_id=None, goals=()):
+    events = [
+        {"type": "Goal", "detail": detail, "player": {"name": player}, "team": {"name": team},
+         "time": {"elapsed": minute}}
+        for minute, player, team, detail in goals
+    ]
+    return {
+        "fixture": {"id": fixture_id, "date": "2026-12-10T17:45Z", "status": {"short": status, "elapsed": elapsed}},
+        "league": {"id": league_id},
+        "teams": {
+            "home": {"id": home_id or f"h{fixture_id}", "name": home, "color": "e4002b",
+                     "logo": f"https://logos.example/{fixture_id}.png"},
+            "away": {"id": away_id or f"a{fixture_id}", "name": away},
+        },
+        "goals": {"home": score[0], "away": score[1]},
+        "events": events,
+    }
+
+
+class LiveDisplayTests(unittest.TestCase):
+    def setUp(self):
+        live_display.reset_state_for_tests()
+        self.posts = []
+
+        async def fake_upsert(bot, channel_id, message_id, embeds, *, bump=False):
+            self.posts.append({"message_id": message_id, "embeds": embeds, "bump": bump})
+            return message_id or 1000 + len(self.posts)
+
+        patches = [
+            patch.object(live_display.storage, "save"),
+            patch.object(live_display, "upsert_embed_message", side_effect=fake_upsert),
+            patch.object(api_provider, "SPOTLIGHT_TEAMS", [MILAN]),
+        ]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def flush(self, now):
+        asyncio.run(live_display.flush(None, now))
+
+    def groups(self):
+        return live_display._load()["groups"]
+
+    def test_spotlight_match_gets_a_card_with_score_status_and_scorers(self):
+        live_display.observe(match("1", "AC Milan", "Sunderland", (2, 1), elapsed=78, home_id="103",
+                                   goals=[(12, "Leão", "AC Milan", "Normal Goal"),
+                                          (41, "Isidor", "Sunderland", "Normal Goal"),
+                                          (77, "Pulisic", "AC Milan", "Penalty")]), T0)
+        self.flush(T0)
+
+        self.assertEqual(list(self.groups()), ["spotlight"])
+        card = self.posts[-1]["embeds"][0]
+        self.assertEqual(card.title, "AC Milan 2 – 1 Sunderland")
+        self.assertEqual(card.author.name, "Europa League")
+        self.assertIn("🟢 LIVE 78'", card.description)
+        self.assertIn("⚽ 77' Pulisic (pen) · AC Milan", card.description)
+        self.assertEqual(card.thumbnail.url, "https://logos.example/1.png")
+        self.assertEqual(card.colour.value, 0xE4002B)
+
+    def test_card_logo_and_colour_follow_the_spotlight_team_when_it_plays_away(self):
+        m = match("9", "Borussia Dortmund", "AC Milan", away_id="103")
+        m["teams"]["home"]["color"] = "ffee00"
+        m["teams"]["away"].update(color="e4002b", logo="https://logos.example/milan.png")
+        live_display.observe(m, T0)
+        self.flush(T0)
+        card = self.posts[-1]["embeds"][0]
+        self.assertEqual(card.thumbnail.url, "https://logos.example/milan.png")
+        self.assertEqual(card.colour.value, 0xE4002B)
+
+    def test_competition_board_uses_a_table_above_two_matches_and_cards_up_to_two(self):
+        live_display.observe(match("1", "Anderlecht", "Hoffenheim", (1, 0)), T0)
+        live_display.observe(match("2", "Marseille", "Celta Vigo", (3, 1)), T0)
+        self.flush(T0)
+        self.assertEqual(len(self.posts[-1]["embeds"]), 2)  # two small cards
+
+        live_display.observe(match("3", "Omonia", "Celtic", (1, 2)), T0)
+        self.flush(T0)
+        embeds = self.posts[-1]["embeds"]
+        self.assertEqual(len(embeds), 1)
+        self.assertEqual(embeds[0].title, "Europa League · 3 live")
+        self.assertIn("Anderlecht 1-0 Hoffenheim", embeds[0].description)
+        self.assertTrue(embeds[0].description.startswith("```ansi\n"))
+        self.assertEqual(self.posts[-1]["message_id"], self.posts[0]["message_id"] or 1001)
+
+    def test_each_competition_gets_its_own_board(self):
+        live_display.observe(match("1", "Anderlecht", "Hoffenheim", league_id=3), T0)
+        live_display.observe(match("2", "Freiburg", "Panathinaikos", league_id=848), T0)
+        self.assertEqual(sorted(self.groups()), ["board:3", "board:848"])
+
+    def test_goal_flashes_its_row_bumps_once_and_fades(self):
+        for fid, home, away in (("1", "Anderlecht", "Hoffenheim"), ("2", "Marseille", "Celta Vigo"), ("3", "Omonia", "Celtic")):
+            live_display.observe(match(fid, home, away), T0)
+        self.flush(T0)
+        self.assertFalse(self.posts[-1]["bump"])
+
+        later = T0 + timedelta(minutes=1)
+        live_display.observe(match("3", "Omonia", "Celtic", (0, 1), elapsed=31,
+                                   goals=[(31, "Idah", "Celtic", "Normal Goal")]), later)
+        self.flush(later)
+        board = self.posts[-1]["embeds"][0]
+        self.assertTrue(self.posts[-1]["bump"])
+        self.assertIn("\u001b[1;33m", board.description)
+        self.assertIn("Omonia 0-1 Celtic", board.footer.text)
+
+        faded = later + timedelta(minutes=4)
+        live_display.observe(match("3", "Omonia", "Celtic", (0, 1), elapsed=35,
+                                   goals=[(31, "Idah", "Celtic", "Normal Goal")]), faded)
+        self.flush(faded)
+        self.assertFalse(self.posts[-1]["bump"])
+        self.assertNotIn("\u001b[1;33m", self.posts[-1]["embeds"][0].description)
+
+    def test_unchanged_rendering_is_not_edited_but_a_new_minute_is(self):
+        live_display.observe(match("1", "Anderlecht", "Hoffenheim"), T0)
+        self.flush(T0)
+        live_display.observe(match("1", "Anderlecht", "Hoffenheim"), T0 + timedelta(seconds=60))
+        self.flush(T0 + timedelta(seconds=60))
+        self.assertEqual(len(self.posts), 1)
+
+        live_display.observe(match("1", "Anderlecht", "Hoffenheim", elapsed=31), T0 + timedelta(seconds=120))
+        self.flush(T0 + timedelta(seconds=120))
+        self.assertEqual(len(self.posts), 2)
+        self.assertEqual(self.posts[1]["message_id"], 1001)
+
+    def test_confirmed_results_close_the_group_and_late_sightings_are_ignored(self):
+        live_display.observe(match("1", "Anderlecht", "Hoffenheim", (1, 0)), T0)
+        self.flush(T0)
+        final = match("1", "Anderlecht", "Hoffenheim", (2, 0), status="FT", elapsed=90)
+        asyncio.run(live_display.finalize_fixture(None, final, T0 + timedelta(minutes=100)))
+
+        self.assertIn("Full time", self.posts[-1]["embeds"][0].description)
+        self.assertEqual(self.groups(), {})
+        live_display.observe(match("1", "Anderlecht", "Hoffenheim", (2, 0), elapsed=90), T0 + timedelta(minutes=101))
+        self.assertEqual(self.groups(), {})
+
+    def test_board_keeps_finished_rows_until_the_whole_competition_ends(self):
+        for fid, home, away in (("1", "Anderlecht", "Hoffenheim"), ("2", "Marseille", "Celta Vigo"), ("3", "Omonia", "Celtic")):
+            live_display.observe(match(fid, home, away), T0)
+        asyncio.run(live_display.finalize_fixture(None, match("1", "Anderlecht", "Hoffenheim", status="FT"), T0))
+        board = self.posts[-1]["embeds"][0]
+        self.assertEqual(board.title, "Europa League · 2 live · 1 finished")
+        self.assertIn("  FT", board.description)
+        self.assertIn("board:3", self.groups())
+
+    def test_match_not_seen_for_45_minutes_is_shown_as_ended_and_closed(self):
+        live_display.observe(match("1", "Anderlecht", "Hoffenheim"), T0)
+        self.flush(T0)
+        self.flush(T0 + timedelta(minutes=46))
+        self.assertIn("Full time", self.posts[-1]["embeds"][0].description)
+        self.assertEqual(self.groups(), {})
+
+    def test_spotlight_overflow_goes_to_the_competition_board(self):
+        with patch.object(api_provider, "SPOTLIGHT_TEAMS", [
+            {"name": f"T{i}", "espn_id": str(500 + i), "api_football_id": None} for i in range(11)
+        ]):
+            for i in range(11):
+                live_display.observe(match(str(i), f"Home{i}", f"Away{i}", home_id=str(500 + i)), T0)
+        self.assertEqual(len(self.groups()["spotlight"]["fixtures"]), 10)
+        self.assertEqual(list(self.groups()["board:3"]["fixtures"]), ["10"])
+
+    def test_failed_post_is_retried_on_the_next_flush(self):
+        live_display.observe(match("1", "Anderlecht", "Hoffenheim"), T0)
+        with patch.object(live_display, "upsert_embed_message", AsyncMock(return_value=None)):
+            self.flush(T0)
+        self.assertIsNone(self.groups()["board:3"]["message_id"])
+        self.flush(T0)
+        self.assertEqual(self.groups()["board:3"]["message_id"], 1001)
+
+
+class LiveLoopEmbedModeTests(unittest.TestCase):
+    def test_embed_mode_observes_and_flushes_instead_of_posting_text(self):
+        from modules import live_loop
+
+        live = match("77", "Anderlecht", "Hoffenheim", (1, 0))
+        bot = SimpleNamespace(http_session=None)
+        with (
+            patch.object(live_loop, "LIVE_DISPLAY_MODE", "embeds"),
+            patch.object(live_loop, "is_silent", return_value=False),
+            patch.object(live_loop.api_provider, "is_fixture_followed", return_value=True),
+            patch.object(live_loop.api_provider, "enrich_fixture_events", AsyncMock(side_effect=lambda s, m: deepcopy(m))),
+            patch.object(live_loop, "is_tracked_for_ft", return_value=True),
+            patch.object(live_loop.match_state, "upsert_fixture_from_match", return_value={}),
+            patch.object(live_loop.match_state, "update_event_completeness"),
+            patch.object(live_loop, "prune_live_state", return_value=[]),
+            patch.object(live_loop.live_display, "observe") as observe,
+            patch.object(live_loop.live_display, "flush", AsyncMock()) as flush,
+            patch.object(live_loop, "upsert_live_message", AsyncMock()) as text_post,
+        ):
+            asyncio.run(live_loop.run_live_loop(bot, matches=[live], now_utc=T0))
+        observe.assert_called_once()
+        flush.assert_awaited_once()
+        text_post.assert_not_awaited()
+
+
+class EmbedUpsertTests(unittest.TestCase):
+    def setUp(self):
+        from modules import discord_poster
+
+        self.poster = discord_poster
+        self.channel = MagicMock(spec=discord.TextChannel)
+        self.channel.name = "football"
+        self.partial = MagicMock()
+        self.partial.edit = AsyncMock()
+        self.partial.delete = AsyncMock()
+        self.channel.get_partial_message.return_value = self.partial
+        self.channel.send = AsyncMock(return_value=SimpleNamespace(id=555))
+        self.bot = SimpleNamespace(get_channel=lambda _id: self.channel)
+        self.embeds = [discord.Embed(title="x")]
+
+    def run_upsert(self, message_id, bump, recent):
+        with patch.object(self.poster, "_find_recent_message", AsyncMock(return_value=recent)):
+            return asyncio.run(self.poster.upsert_embed_message(self.bot, 1, message_id, self.embeds, bump=bump))
+
+    def test_new_display_is_sent(self):
+        self.assertEqual(self.run_upsert(None, False, None), 555)
+        self.channel.send.assert_awaited_once()
+
+    def test_existing_display_is_edited_in_place_without_a_goal(self):
+        self.assertEqual(self.run_upsert(42, False, None), 42)
+        self.partial.edit.assert_awaited_once()
+        self.channel.send.assert_not_awaited()
+
+    def test_goal_moves_a_buried_display_to_the_bottom(self):
+        self.assertEqual(self.run_upsert(42, True, None), 555)
+        self.partial.delete.assert_awaited_once()
+        self.channel.send.assert_awaited_once()
+
+    def test_goal_on_a_visible_display_just_edits(self):
+        self.assertEqual(self.run_upsert(42, True, object()), 42)
+        self.partial.delete.assert_not_awaited()
+
+    def test_missing_display_is_replaced(self):
+        self.partial.edit.side_effect = discord.NotFound(MagicMock(status=404), "gone")
+        self.assertEqual(self.run_upsert(42, False, None), 555)
+
+
+class LiveDisplayConfigTests(unittest.TestCase):
+    def test_mode_must_be_embeds_or_text(self):
+        import json
+        from pathlib import Path
+        from modules.configuration import ConfigurationError, validate_config
+
+        cfg = json.loads(Path("config.example.json").read_text(encoding="utf-8-sig"))
+        self.assertEqual(cfg["operations"]["live_display_mode"], "text")
+        for mode in ("embeds", "text"):
+            cfg["operations"]["live_display_mode"] = mode
+            validate_config(cfg)
+        cfg["operations"]["live_display_mode"] = "flash"
+        with self.assertRaises(ConfigurationError):
+            validate_config(cfg)
+
+
+if __name__ == "__main__":
+    unittest.main()

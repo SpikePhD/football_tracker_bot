@@ -152,6 +152,7 @@ TENNIS_FINISHED_RETENTION_HOURS = _expect_int_range(
     1,
     "operations",
 )
+LIVE_DISPLAY_MODE = _expect(ops_cfg, "live_display_mode", str, "operations")
 LIVE_UPDATE_EDIT_WINDOW_MESSAGES = int(
     _expect(ops_cfg, "live_update_edit_window_messages", int, "operations")
 )

@@ -279,3 +279,64 @@ async def post_new_message_to_context(
         logger.error(f"DiscordPoster: Failed to send new message via context for command '{command_name}': {e}", exc_info=True)
 
     return None
+
+
+async def upsert_embed_message(
+    bot: discord.Client,
+    channel_id: int,
+    message_id: int | None,
+    embeds: list[discord.Embed],
+    *,
+    bump: bool = False,
+) -> int | None:
+    """
+    Create or update a live display message made of embeds; return its message ID.
+
+    The message is edited in place. With bump=True (a goal happened) and the
+    message no longer among the latest LIVE_UPDATE_EDIT_WINDOW_MESSAGES channel
+    messages, the old message is deleted and a new one is sent at the bottom.
+    A message that has disappeared is replaced by a new one.
+    """
+    if not embeds:
+        logger.warning("DiscordPoster: upsert_embed_message called with no embeds.")
+        return None
+
+    channel = bot.get_channel(channel_id)
+    if not isinstance(channel, discord.TextChannel):
+        logger.error(f"DiscordPoster: Channel ID {channel_id} did not yield a valid TextChannel for live display.")
+        return None
+
+    no_mentions = discord.AllowedMentions.none()
+    try:
+        if message_id is not None and bump:
+            try:
+                recent = await _find_recent_message(channel, message_id, LIVE_UPDATE_EDIT_WINDOW_MESSAGES)
+            except Exception:
+                logger.warning("DiscordPoster: Could not inspect channel history before bump.", exc_info=True)
+                recent = None
+            if recent is None:
+                try:
+                    await channel.get_partial_message(message_id).delete()
+                except discord.NotFound:
+                    pass
+                except discord.HTTPException:
+                    logger.warning(f"DiscordPoster: Could not delete live display {message_id} before bump.", exc_info=True)
+                message_id = None
+                logger.info(f"DiscordPoster: Bumping live display to the bottom of #{channel.name}.")
+
+        if message_id is not None:
+            try:
+                await channel.get_partial_message(message_id).edit(content=None, embeds=embeds, allowed_mentions=no_mentions)
+                logger.info(f"DiscordPoster: Edited live display {message_id} in #{channel.name}")
+                return message_id
+            except discord.NotFound:
+                logger.warning(f"DiscordPoster: Live display {message_id} disappeared in #{channel.name}; sending new.")
+
+        created = await channel.send(embeds=embeds, allowed_mentions=no_mentions)
+        logger.info(f"DiscordPoster: Created live display {created.id} in #{channel.name}")
+        return created.id
+    except discord.Forbidden:
+        logger.error(f"DiscordPoster: Missing permissions for live display in #{channel.name}.", exc_info=True)
+    except Exception as e:
+        logger.error(f"DiscordPoster: Failed to upsert live display in #{channel.name}: {e}", exc_info=True)
+    return None

@@ -28,6 +28,7 @@ from config import (
     FOOTBALL_DISPLAY_LOOKUP_WINDOW_HOURS,
     FOOTBALL_MAX_LIVE_DURATION_HOURS,
     FOLLOWED_TEAMS,
+    SPOTLIGHT_TEAMS,
     LEAGUE_SLUG_MAP,
     TRACKED_LEAGUE_IDS,
     PROVIDER_TEAM_ALIASES,
@@ -285,6 +286,24 @@ def is_fixture_followed(match: dict) -> bool:
         str((match.get("teams", {}).get(side) or {}).get("id")) in followed_ids
         for side in ("home", "away")
     )
+
+
+def spotlight_sides(match: dict) -> list[str]:
+    """Sides ("home"/"away") played by spotlight teams, by exact provider-specific team ID."""
+    provider = match.get("provider") or match.get("source") or match.get("fixture", {}).get("provider") or "espn"
+    field = {"espn": "espn_id", "api_football": "api_football_id"}.get(provider)
+    if field is None:
+        return []
+    spotlight_ids = {str(team[field]) for team in SPOTLIGHT_TEAMS if team.get(field)}
+    return [
+        side for side in ("home", "away")
+        if str((match.get("teams", {}).get(side) or {}).get("id")) in spotlight_ids
+    ]
+
+
+def is_spotlight_fixture(match: dict) -> bool:
+    """True when either team is a spotlight team."""
+    return bool(spotlight_sides(match))
 
 
 def is_persisted_fixture_followed(state: dict) -> bool:

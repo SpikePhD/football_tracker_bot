@@ -4,7 +4,7 @@ from pathlib import Path
 
 import discord
 
-from config import CHANNEL_ID
+from config import CHANNEL_ID, LIVE_DISPLAY_MODE
 from modules import match_lifecycle, match_state
 from modules.bot_mode import is_silent
 from modules.discord_poster import edit_general_message, post_new_general_message
@@ -371,6 +371,13 @@ async def process_terminal_fixture(
                     message_id,
                     fixture_id,
                 )
+    if match_lifecycle.is_ft(enriched) and LIVE_DISPLAY_MODE == "embeds":
+        try:
+            from modules import live_display
+
+            await live_display.finalize_fixture(bot, enriched, now_utc)
+        except Exception as exc:
+            logger.error("Could not show the result for fixture %s on the live display: %s", fixture_id, exc, exc_info=True)
     logger.info(
         "Terminal fixture processing result: fixture_id=%s memory_update=%s ft_announcement=%s.",
         fixture_id,

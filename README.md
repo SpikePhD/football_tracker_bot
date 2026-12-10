@@ -60,6 +60,17 @@ The equivalent configuration fields are `tracking.tracked_league_ids` (full cove
 
 `!competitions` lists spotlight teams separately from other followed teams.
 
+### Live display (`operations.live_display_mode`)
+
+With `"live_display_mode": "embeds"`, live football is shown as edited-in-place embed messages instead of one text message per match:
+
+- **Spotlight message** - one match card per live spotlight-team match (score, minute, scorers, red cards, the spotlight team's logo and colour), up to 10 cards in one message.
+- **Competition boards** - one message per competition for every other live match: a compact table, or small cards while it holds one or two matches.
+- A new goal highlights its card or row for three minutes and, if the message has been pushed up the channel, moves it back to the bottom.
+- Finished matches show `FT`. When every match in a message has finished, it gets a last edit and stays as the record. Full-time result posts are unchanged.
+
+Message IDs are kept in `bot_memory/live_display.json`, so restarts keep editing the same messages. Set the mode back to `text` and restart to return to plain messages.
+
 ## Data Providers
 
 Football data flows through `modules/api_provider.py`.
@@ -172,7 +183,8 @@ Key `operations` timezone/display/lifecycle settings:
 - `tennis_idle_discovery_interval_sec` - maximum discovery interval when no tennis work is active
 - `tennis_post_start_watch_hours` - delayed-start watch duration after scheduled start
 - `tennis_finished_retention_hours` - rolling window in which an unannounced tennis final remains eligible for retry, including matches that finish after local midnight
-- `live_update_edit_window_messages` - number of recent channel messages searched before a buried live post is replaced with a fresh update
+- `live_update_edit_window_messages` - number of recent channel messages searched before a buried live post is replaced with a fresh update (in `embeds` mode, only when a goal happens)
+- `live_display_mode` - `text` (default: one plain message per live match) or `embeds` (spotlight match cards plus one board per competition; see below)
 - `memory.roster_unsupported_retry_days` - retry delay for ESPN team roster endpoints confirmed unsupported by 400/404 responses
 - `operations.api_provider.espn_poll_interval_sec` - active ESPN polling interval while football is awake
 - `operations.api_provider.fallback_poll_interval_sec` - active fallback polling interval while football is awake
