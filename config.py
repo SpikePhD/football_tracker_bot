@@ -187,6 +187,9 @@ if (
 API_ENRICH_RETRY_DELAYS_SEC = [int(v) for v in _enrich_retry_delays_raw]
 
 LOG_FILE_PATH = _expect(log_cfg, "file_path", str, "log")
+if os.environ.get("BOT_MEMORY_DIR") and LOG_FILE_PATH.startswith("bot_memory/"):
+    # Follow a relocated memory folder (the test suite's), so its logs stay there too.
+    LOG_FILE_PATH = os.path.join(os.environ["BOT_MEMORY_DIR"], LOG_FILE_PATH[len("bot_memory/"):])
 LOG_FILE_MAX_BYTES = int(_expect(log_cfg, "file_max_bytes", int, "log"))
 LOG_FILE_BACKUP_COUNT = int(_expect(log_cfg, "file_backup_count", int, "log"))
 LOG_EXPORT_DEFAULT_LINES = int(_expect(log_cfg, "export_default_lines", int, "log"))

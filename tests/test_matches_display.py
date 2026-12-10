@@ -1,3 +1,5 @@
+import tests.isolation  # noqa: F401  (must stay the first import)
+
 import os
 import asyncio
 import unittest

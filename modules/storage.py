@@ -12,7 +12,13 @@ from copy import deepcopy
 
 logger = logging.getLogger(__name__)
 
-BOT_MEMORY_DIR = pathlib.Path(__file__).resolve().parent.parent / "bot_memory"
+# BOT_MEMORY_DIR in the environment overrides the location; the test suite uses it
+# so test runs never touch the live bot's memory (see tests/isolation.py).
+BOT_MEMORY_DIR = (
+    pathlib.Path(os.environ["BOT_MEMORY_DIR"])
+    if os.environ.get("BOT_MEMORY_DIR")
+    else pathlib.Path(__file__).resolve().parent.parent / "bot_memory"
+)
 _storage_lock = threading.RLock()
 
 

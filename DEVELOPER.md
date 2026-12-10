@@ -193,6 +193,8 @@ python -c "import json, pathlib; json.loads(pathlib.Path('config.json').read_tex
 python -c "import json, pathlib; json.loads(pathlib.Path('config.example.json').read_text(encoding='utf-8-sig'))"
 ```
 
+Tests never touch the live bot's files: every test module starts with `import tests.isolation`, which points `BOT_MEMORY_DIR` (memory, match state and logs) at a temporary folder that is deleted after the run. `tests/test_isolation.py` fails if a test module forgets that import.
+
 If tests fail because local dependencies are missing, run them through the project virtualenv.
 
 ## Deferred Agent-Light Refactors

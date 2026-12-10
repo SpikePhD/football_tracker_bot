@@ -1,3 +1,5 @@
+import tests.isolation  # noqa: F401  (must stay the first import)
+
 import unittest
 
 from utils.espn_client import ESPN_STANDINGS_BASE, _normalize_standings
