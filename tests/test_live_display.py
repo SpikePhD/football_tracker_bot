@@ -62,6 +62,13 @@ class LiveDisplayTests(unittest.TestCase):
     def groups(self):
         return live_display._load()["groups"]
 
+    def open_groups(self):
+        """Open groups by readable name: "spotlight" or "board:<league id>"."""
+        return {
+            ("spotlight" if g["kind"] == "spotlight" else f"board:{g['league_id']}"): g
+            for g in self.groups().values() if not g.get("closed_utc")
+        }
+
     def test_spotlight_match_gets_a_card_with_score_status_and_scorers(self):
         live_display.observe(match("1", "AC Milan", "Sunderland", (2, 1), elapsed=78, home_id="103",
                                    goals=[(12, "Leão", "AC Milan", "Normal Goal"),
@@ -69,7 +76,7 @@ class LiveDisplayTests(unittest.TestCase):
                                           (77, "Pulisic", "AC Milan", "Penalty")]), T0)
         self.flush(T0)
 
-        self.assertEqual(list(self.groups()), ["spotlight"])
+        self.assertEqual(list(self.open_groups()), ["spotlight"])
         card = self.posts[-1]["embeds"][0]
         self.assertEqual(card.title, "AC Milan 2 – 1 Sunderland")
         self.assertEqual(card.author.name, "Europa League")
@@ -106,7 +113,7 @@ class LiveDisplayTests(unittest.TestCase):
     def test_each_competition_gets_its_own_board(self):
         live_display.observe(match("1", "Anderlecht", "Hoffenheim", league_id=3), T0)
         live_display.observe(match("2", "Freiburg", "Panathinaikos", league_id=848), T0)
-        self.assertEqual(sorted(self.groups()), ["board:3", "board:848"])
+        self.assertEqual(sorted(self.open_groups()), ["board:3", "board:848"])
 
     def test_goal_flashes_its_row_bumps_once_and_fades(self):
         for fid, home, away in (("1", "Anderlecht", "Hoffenheim"), ("2", "Marseille", "Celta Vigo"), ("3", "Omonia", "Celtic")):
@@ -149,9 +156,40 @@ class LiveDisplayTests(unittest.TestCase):
         asyncio.run(live_display.finalize_fixture(None, final, T0 + timedelta(minutes=100)))
 
         self.assertIn("Full time", self.posts[-1]["embeds"][0].description)
-        self.assertEqual(self.groups(), {})
+        self.assertEqual(self.open_groups(), {})
+        self.assertTrue(live_display.has_fixture("1"))
         live_display.observe(match("1", "Anderlecht", "Hoffenheim", (2, 0), elapsed=90), T0 + timedelta(minutes=101))
-        self.assertEqual(self.groups(), {})
+        self.assertEqual(self.open_groups(), {})
+
+    def test_late_correction_edits_the_closed_record_without_moving_it(self):
+        live_display.observe(match("1", "Anderlecht", "Hoffenheim", (1, 0)), T0)
+        self.flush(T0)
+        final = match("1", "Anderlecht", "Hoffenheim", (1, 0), status="FT",
+                      goals=[(12, "Unknown", "Anderlecht", "Normal Goal")])
+        self.assertTrue(asyncio.run(live_display.finalize_fixture(None, final, T0 + timedelta(minutes=95))))
+        fixed = match("1", "Anderlecht", "Hoffenheim", (1, 0), status="FT",
+                      goals=[(12, "Dendoncker", "Anderlecht", "Normal Goal")])
+        asyncio.run(live_display.finalize_fixture(None, fixed, T0 + timedelta(minutes=120)))
+        self.assertIn("Dendoncker", self.posts[-1]["embeds"][0].description)
+        self.assertEqual(self.posts[-1]["message_id"], 1001)
+        self.assertFalse(self.posts[-1]["bump"])
+
+    def test_closed_records_are_forgotten_after_the_retention_period(self):
+        live_display.observe(match("1", "Anderlecht", "Hoffenheim"), T0)
+        asyncio.run(live_display.finalize_fixture(None, match("1", "Anderlecht", "Hoffenheim", status="FT"), T0))
+        self.flush(T0 + timedelta(hours=13))
+        self.assertFalse(live_display.has_fixture("1"))
+
+    def test_next_kickoff_slot_opens_a_new_board_after_the_first_closes(self):
+        live_display.observe(match("1", "Anderlecht", "Hoffenheim"), T0)
+        asyncio.run(live_display.finalize_fixture(None, match("1", "Anderlecht", "Hoffenheim", status="FT"), T0))
+        live_display.observe(match("2", "Milan", "Sunderland"), T0 + timedelta(hours=2))
+        self.flush(T0 + timedelta(hours=2))
+        self.assertEqual(list(self.open_groups()["board:3"]["fixtures"]), ["2"])
+        self.assertEqual(self.posts[-1]["message_id"], None)  # a new message
+
+    def test_finalizing_a_match_never_shown_reports_false(self):
+        self.assertFalse(asyncio.run(live_display.finalize_fixture(None, match("404", "A", "B", status="FT"), T0)))
 
     def test_board_keeps_finished_rows_until_the_whole_competition_ends(self):
         for fid, home, away in (("1", "Anderlecht", "Hoffenheim"), ("2", "Marseille", "Celta Vigo"), ("3", "Omonia", "Celtic")):
@@ -160,14 +198,14 @@ class LiveDisplayTests(unittest.TestCase):
         board = self.posts[-1]["embeds"][0]
         self.assertEqual(board.title, "Europa League · 2 live · 1 finished")
         self.assertIn("  FT", board.description)
-        self.assertIn("board:3", self.groups())
+        self.assertIn("board:3", self.open_groups())
 
     def test_match_not_seen_for_45_minutes_is_shown_as_ended_and_closed(self):
         live_display.observe(match("1", "Anderlecht", "Hoffenheim"), T0)
         self.flush(T0)
         self.flush(T0 + timedelta(minutes=46))
         self.assertIn("Full time", self.posts[-1]["embeds"][0].description)
-        self.assertEqual(self.groups(), {})
+        self.assertEqual(self.open_groups(), {})
 
     def test_spotlight_overflow_goes_to_the_competition_board(self):
         with patch.object(api_provider, "SPOTLIGHT_TEAMS", [
@@ -175,16 +213,16 @@ class LiveDisplayTests(unittest.TestCase):
         ]):
             for i in range(11):
                 live_display.observe(match(str(i), f"Home{i}", f"Away{i}", home_id=str(500 + i)), T0)
-        self.assertEqual(len(self.groups()["spotlight"]["fixtures"]), 10)
-        self.assertEqual(list(self.groups()["board:3"]["fixtures"]), ["10"])
+        self.assertEqual(len(self.open_groups()["spotlight"]["fixtures"]), 10)
+        self.assertEqual(list(self.open_groups()["board:3"]["fixtures"]), ["10"])
 
     def test_failed_post_is_retried_on_the_next_flush(self):
         live_display.observe(match("1", "Anderlecht", "Hoffenheim"), T0)
         with patch.object(live_display, "upsert_embed_message", AsyncMock(return_value=None)):
             self.flush(T0)
-        self.assertIsNone(self.groups()["board:3"]["message_id"])
+        self.assertIsNone(self.open_groups()["board:3"]["message_id"])
         self.flush(T0)
-        self.assertEqual(self.groups()["board:3"]["message_id"], 1001)
+        self.assertEqual(self.open_groups()["board:3"]["message_id"], 1001)
 
 
 class LiveLoopEmbedModeTests(unittest.TestCase):
@@ -211,6 +249,62 @@ class LiveLoopEmbedModeTests(unittest.TestCase):
         flush.assert_awaited_once()
         text_post.assert_not_awaited()
 
+
+
+class FullTimeOnDisplayTests(unittest.TestCase):
+    """In embeds mode a displayed match's card or board row is its full-time record."""
+
+    def run_ft(self, *, displayed, finalize_result=True, announced_before=False):
+        import tempfile
+        from pathlib import Path
+        from modules import ft_handler, match_state
+
+        final = match("ft-1", "Anderlecht", "Hoffenheim", (2, 0), status="FT", elapsed=90)
+        final["fixture"]["status"]["long"] = "Full Time"
+        bot = SimpleNamespace(http_session=None)
+        fake_message = SimpleNamespace(id=321)
+
+        async def run(memory_dir):
+            if announced_before:
+                match_state.upsert_fixture_from_match(final, T0, source="espn", memory_dir=memory_dir)
+                match_state.mark_ft_announced("ft-1", memory_dir=memory_dir)
+            with (
+                patch.object(ft_handler, "LIVE_DISPLAY_MODE", "embeds"),
+                patch.object(api_provider, "is_fixture_followed", return_value=True),
+                patch.object(api_provider, "enrich_fixture_events", AsyncMock(return_value=final)),
+                patch.object(live_display, "has_fixture", return_value=displayed),
+                patch.object(live_display, "finalize_fixture", AsyncMock(return_value=finalize_result)) as finalize,
+                patch.object(ft_handler, "post_new_general_message", AsyncMock(return_value=fake_message)) as post,
+                patch.object(ft_handler, "update_match_in_memory", AsyncMock(return_value={"updated": True})),
+            ):
+                await ft_handler.process_terminal_fixture(bot, final, now_utc=T0, memory_dir=memory_dir)
+                return match_state.get_fixture_state("ft-1", memory_dir=memory_dir), finalize, post
+
+        with tempfile.TemporaryDirectory() as tmp:
+            return asyncio.run(run(Path(tmp)))
+
+    def test_displayed_match_shows_its_result_without_a_separate_post(self):
+        state, finalize, post = self.run_ft(displayed=True)
+        finalize.assert_awaited_once()
+        post.assert_not_awaited()
+        self.assertTrue(state["ft_announced"])
+        self.assertIsNone(state.get("ft_message_id"))
+
+    def test_match_never_displayed_still_gets_the_classic_ft_post(self):
+        state, finalize, post = self.run_ft(displayed=False)
+        finalize.assert_not_awaited()
+        post.assert_awaited_once()
+        self.assertEqual(state["ft_message_id"], 321)
+
+    def test_failed_display_update_falls_back_to_the_classic_ft_post(self):
+        state, finalize, post = self.run_ft(displayed=True, finalize_result=False)
+        post.assert_awaited_once()
+        self.assertTrue(state["ft_announced"])
+
+    def test_already_announced_displayed_match_is_corrected_on_the_display(self):
+        state, finalize, post = self.run_ft(displayed=True, announced_before=True)
+        finalize.assert_awaited_once()
+        post.assert_not_awaited()
 
 class EmbedUpsertTests(unittest.TestCase):
     def setUp(self):

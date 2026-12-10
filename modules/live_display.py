@@ -46,7 +46,8 @@ BOARD_CARD_THRESHOLD = 2
 GOAL_FLASH = timedelta(minutes=3)
 # A match not seen live for this long, without a confirmed result, is shown as ended.
 STALE_FIXTURE_AFTER = timedelta(minutes=45)
-# Finished matches are remembered this long so a late live sighting cannot reopen them.
+# Finished groups are kept this long, so late result fixes can still edit their message
+# and a late live sighting of a finished match cannot reopen it.
 CLOSED_RETENTION = timedelta(hours=12)
 NAME_WIDTH = 14
 DEFAULT_COLOR = 0x5865F2
@@ -72,9 +73,9 @@ _state: dict | None = None
 def _load() -> dict:
     global _state
     if _state is None:
-        loaded = storage.load(STATE_FILE, {"groups": {}, "closed": {}})
+        loaded = storage.load(STATE_FILE, {"groups": {}})
         _state = loaded if isinstance(loaded.get("groups"), dict) else {"groups": {}}
-        _state.setdefault("closed", {})
+        _state.pop("closed", None)  # replaced by closed groups kept in "groups"
     return _state
 
 
@@ -84,7 +85,7 @@ def _save() -> None:
 
 def reset_state_for_tests() -> None:
     global _state
-    _state = {"groups": {}, "closed": {}}
+    _state = {"groups": {}}
 
 
 def _iso(dt: datetime) -> str:
@@ -101,10 +102,30 @@ def _parse(value: str | None) -> datetime | None:
 
 
 def _group_of(fixture_id: str) -> str | None:
+    """Key of the group showing this match, open or closed (the open one wins)."""
+    found = None
     for key, group in _load()["groups"].items():
         if fixture_id in group["fixtures"]:
+            if not group.get("closed_utc"):
+                return key
+            found = found or key
+    return found
+
+
+def _is_closed(key: str) -> bool:
+    return bool(_load()["groups"][key].get("closed_utc"))
+
+
+def _open_group(kind: str, league_id: int | None) -> str | None:
+    for key, group in _load()["groups"].items():
+        if group["kind"] == kind and group["league_id"] == league_id and not group.get("closed_utc"):
             return key
     return None
+
+
+def has_fixture(fixture_id) -> bool:
+    """True when this match is (or was, within CLOSED_RETENTION) on a card or board."""
+    return _group_of(str(fixture_id)) is not None
 
 
 # ── Views ─────────────────────────────────────────────────────────────────────
@@ -183,6 +204,7 @@ def _new_group(kind: str, league_id: int | None, now_utc: datetime) -> dict:
         "opened_utc": _iso(now_utc),
         "posted_hash": None,
         "posted_utc": None,
+        "closed_utc": None,
     }
 
 
@@ -192,12 +214,16 @@ def _assign_group(view: dict, now_utc: datetime) -> str:
     if existing:
         return existing
     if view["spotlight"]:
-        spotlight = groups.get(SPOTLIGHT_GROUP)
-        if spotlight is None or len(spotlight["fixtures"]) < MAX_EMBEDS_PER_MESSAGE:
-            groups.setdefault(SPOTLIGHT_GROUP, _new_group("spotlight", None, now_utc))
-            return SPOTLIGHT_GROUP
-    key = f"board:{view['league_id']}"
-    groups.setdefault(key, _new_group("board", view["league_id"], now_utc))
+        key = _open_group("spotlight", None)
+        if key is None:
+            key = f"{SPOTLIGHT_GROUP}:{now_utc:%Y%m%dT%H%M%S}"
+            groups[key] = _new_group("spotlight", None, now_utc)
+        if len(groups[key]["fixtures"]) < MAX_EMBEDS_PER_MESSAGE:
+            return key
+    key = _open_group("board", view["league_id"])
+    if key is None:
+        key = f"board:{view['league_id']}:{now_utc:%Y%m%dT%H%M%S}"
+        groups[key] = _new_group("board", view["league_id"], now_utc)
     return key
 
 
@@ -214,24 +240,38 @@ def observe(match: dict, now_utc: datetime | None = None) -> None:
     """Record the latest state of a live match (in memory; flush() saves and posts)."""
     now_utc = now_utc or utc_now()
     view = build_view(match)
-    if view["id"] in ("None", "") or view["id"] in _load()["closed"]:
+    if view["id"] in ("None", ""):
         return
     key = _assign_group(view, now_utc)
     previous = _load()["groups"][key]["fixtures"].get(view["id"])
-    if previous is not None and previous.get("final"):
+    if _is_closed(key) or (previous is not None and previous.get("final")):
         return
     _store_view(key, view, now_utc)
 
 
-async def finalize_fixture(bot, match: dict, now_utc: datetime | None = None) -> None:
-    """Show a confirmed result on the match's card or board row and post the change."""
+async def finalize_fixture(bot, match: dict, now_utc: datetime | None = None) -> bool:
+    """
+    Show a confirmed result on the match's card or board row and post the change.
+    Returns False when the match was never on the display (the caller posts it
+    another way). Calling it again with corrected data edits the record.
+    """
     now_utc = now_utc or utc_now()
     view = build_view(match, final=True)
     key = _group_of(view["id"])
     if key is None:
-        return
+        return False
+    group = _load()["groups"][key]
+    previous = group["fixtures"].get(view["id"], {})
+    # A result is not a goal "now": keep the row from flashing and the message from moving.
+    goal_at = group["goal_at"].get(view["id"])
     _store_view(key, view, now_utc)
+    if previous.get("final") or _is_closed(key):
+        if goal_at is None:
+            group["goal_at"].pop(view["id"], None)
+        else:
+            group["goal_at"][view["id"]] = goal_at
     await flush(bot, now_utc, only=key)
+    return True
 
 
 # ── Rendering ─────────────────────────────────────────────────────────────────
@@ -392,7 +432,7 @@ async def flush(bot, now_utc: datetime | None = None, *, only: str | None = None
     updated = bot_now().strftime("%H:%M")
     for key in [only] if only else list(state["groups"]):
         group = state["groups"].get(key)
-        if group is None:
+        if group is None or (group.get("closed_utc") and key != only):
             continue
         _mark_stale_fixtures(group, now_utc)
         embeds = render_group(group, now_utc=now_utc, updated=updated)
@@ -410,13 +450,11 @@ async def flush(bot, now_utc: datetime | None = None, *, only: str | None = None
             if message_id is None:
                 continue  # keep the change pending; the next flush retries
             group.update(message_id=message_id, posted_hash=digest, posted_utc=_iso(now_utc))
-        if _group_finished(group):
+        if _group_finished(group) and not group.get("closed_utc"):
             logger.info("Live display group %s finished; message %s kept as the record.", key, group["message_id"])
-            for fixture_id in group["fixtures"]:
-                state["closed"][fixture_id] = _iso(now_utc)
+            group["closed_utc"] = _iso(now_utc)
+    for key, group in list(state["groups"].items()):
+        closed = _parse(group.get("closed_utc"))
+        if closed is not None and now_utc - closed > CLOSED_RETENTION:
             state["groups"].pop(key, None)
-    for fixture_id, closed_at in list(state["closed"].items()):
-        closed = _parse(closed_at)
-        if closed is None or now_utc - closed > CLOSED_RETENTION:
-            state["closed"].pop(fixture_id, None)
     _save()

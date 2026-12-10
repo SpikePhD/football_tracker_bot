@@ -67,7 +67,7 @@ With `"live_display_mode": "embeds"`, live football is shown as edited-in-place 
 - **Spotlight message** - one match card per live spotlight-team match (score, minute, scorers, red cards, the spotlight team's logo and colour), up to 10 cards in one message.
 - **Competition boards** - one message per competition for every other live match: a compact table, or small cards while it holds one or two matches.
 - A new goal highlights its card or row for three minutes and, if the message has been pushed up the channel, moves it back to the bottom.
-- Finished matches show `FT`. When every match in a message has finished, it gets a last edit and stays as the record. Full-time result posts are unchanged.
+- Finished matches show `FT`, and the card or board row is the full-time record: there is no separate result post. When every match in a message has finished, it gets a last edit and stays as the record; late corrections (a scorer filled in after the whistle) still edit it for 12 hours. A match the display never showed (for example, the bot was offline during it) still gets the classic full-time post.
 
 Message IDs are kept in `bot_memory/live_display.json`, so restarts keep editing the same messages. Set the mode back to `text` and restart to return to plain messages.
 

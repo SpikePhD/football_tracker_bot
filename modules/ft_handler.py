@@ -141,6 +141,28 @@ def _fixture_fully_resolved(fixture_id: str | None, memory_dir: Path | None = No
     return current.get("ft_announced") is True and current.get("memory_updated") is True
 
 
+def _shown_on_live_display(fixture_id) -> bool:
+    if LIVE_DISPLAY_MODE != "embeds" or fixture_id is None:
+        return False
+    try:
+        from modules import live_display
+
+        return live_display.has_fixture(fixture_id)
+    except Exception as exc:
+        logger.error("Could not check the live display for fixture %s: %s", fixture_id, exc, exc_info=True)
+        return False
+
+
+async def _finalize_on_live_display(bot, match: dict, fixture_id, now_utc) -> bool:
+    try:
+        from modules import live_display
+
+        return await live_display.finalize_fixture(bot, match, now_utc)
+    except Exception as exc:
+        logger.error("Could not show the result for fixture %s on the live display: %s", fixture_id, exc, exc_info=True)
+        return False
+
+
 def _fully_resolved_fixture_can_repair_ft_message(
     fixture_id: str | None,
     memory_dir: Path | None = None,
@@ -151,7 +173,7 @@ def _fully_resolved_fixture_can_repair_ft_message(
     return (
         current.get("ft_announced") is True
         and current.get("memory_updated") is True
-        and current.get("ft_message_id") is not None
+        and (current.get("ft_message_id") is not None or _shown_on_live_display(fixture_id))
         and current.get("event_completeness_status") == "exhausted_missing"
     )
 
@@ -329,7 +351,14 @@ async def process_terminal_fixture(
 
     current = match_state.get_fixture_state(fixture_id, memory_dir=memory_dir) or {}
     ft_posted = None
-    if match_lifecycle.is_ft(enriched) and not current.get("ft_announced"):
+    shown_on_display = False
+    if match_lifecycle.is_ft(enriched) and not current.get("ft_announced") and _shown_on_live_display(fixture_id):
+        # The match's card or board row becomes the result; no separate FT post.
+        shown_on_display = await _finalize_on_live_display(bot, enriched, fixture_id, now_utc)
+        if shown_on_display:
+            ft_posted = True
+            match_state.mark_ft_announced(fixture_id, memory_dir=memory_dir)
+    if match_lifecycle.is_ft(enriched) and not current.get("ft_announced") and not shown_on_display:
         sent = await _post_ft_from_data(
             bot,
             enriched,
@@ -371,18 +400,14 @@ async def process_terminal_fixture(
                     message_id,
                     fixture_id,
                 )
-    if match_lifecycle.is_ft(enriched) and LIVE_DISPLAY_MODE == "embeds":
-        try:
-            from modules import live_display
-
-            await live_display.finalize_fixture(bot, enriched, now_utc)
-        except Exception as exc:
-            logger.error("Could not show the result for fixture %s on the live display: %s", fixture_id, exc, exc_info=True)
+    if match_lifecycle.is_ft(enriched) and current.get("ft_announced") and _shown_on_live_display(fixture_id):
+        # Late corrections (e.g. a scorer filled in after FT) update the card or board row.
+        await _finalize_on_live_display(bot, enriched, fixture_id, now_utc)
     logger.info(
         "Terminal fixture processing result: fixture_id=%s memory_update=%s ft_announcement=%s.",
         fixture_id,
         memory_result if memory_result is not None else "not_attempted",
-        "posted" if ft_posted is True else (
+        "shown_on_live_display" if shown_on_display else "posted" if ft_posted is True else (
             "already_announced" if ft_posted == "already_announced"
             else ("skipped_or_failed" if ft_posted is False else "not_attempted")
         ),
