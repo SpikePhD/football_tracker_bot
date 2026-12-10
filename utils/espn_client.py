@@ -14,6 +14,8 @@ _scoreboard_warning_log_keys: set[tuple[str, str | None, str]] = set()
 
 ESPN_BASE = "https://site.api.espn.com/apis/site/v2/sports/soccer"
 ESPN_SEARCH_BASE = "https://site.api.espn.com/apis/common/v3/search"
+# Standings live under /apis/v2, not /apis/site/v2 (that path now returns 404).
+ESPN_STANDINGS_BASE = "https://site.api.espn.com/apis/v2/sports/soccer"
 ESPN_TIMEOUT = aiohttp.ClientTimeout(total=10)
 
 
@@ -401,10 +403,11 @@ async def fetch_standings_espn(
 ) -> list[dict] | None:
     """
     Fetch league standings from ESPN.
-    ESPN endpoint: https://site.api.espn.com/apis/site/v2/sports/soccer/{slug}/standings
-    Returns list of team standings (normalized) or None on failure.
+    ESPN endpoint: https://site.api.espn.com/apis/v2/sports/soccer/{slug}/standings
+    Returns list of team standings (normalized), an empty list for competitions
+    without a table (e.g. knockout cups), or None on failure.
     """
-    url = f"{ESPN_BASE}/{slug}/standings"
+    url = f"{ESPN_STANDINGS_BASE}/{slug}/standings"
     try:
         async with session.get(url, timeout=ESPN_TIMEOUT) as resp:
             if resp.status != 200:
@@ -417,48 +420,88 @@ async def fetch_standings_espn(
         return None
 
 
+# ESPN uses generic sport stat names; older payloads used football-specific ones.
+_STANDING_STAT_NAMES = {
+    "position": ("rank",),
+    "points": ("points",),
+    "played": ("gamesPlayed", "matchesPlayed"),
+    "won": ("wins",),
+    "drawn": ("ties", "draws"),
+    "lost": ("losses",),
+    "goals_for": ("pointsFor", "goalsFor"),
+    "goals_against": ("pointsAgainst", "goalsAgainst"),
+    "goal_difference": ("pointDifferential", "goalDifferential"),
+}
+
+
+def _standing_stat(stats: dict, field: str) -> int:
+    for name in _STANDING_STAT_NAMES[field]:
+        if stats.get(name) is not None:
+            return int(float(stats[name]))
+    return 0
+
+
+def _standing_groups(data: dict) -> list[tuple[str | None, list]]:
+    """Return (group name, entries) pairs from either ESPN standings layout."""
+    children = data.get("children") or []
+    if children:
+        groups = [
+            (child.get("name"), (child.get("standings") or {}).get("entries") or [])
+            for child in children
+        ]
+        if len(groups) == 1:
+            return [(None, groups[0][1])]
+        return groups
+    legacy = data.get("standings")
+    if isinstance(legacy, list):
+        return [(None, legacy)]
+    if isinstance(legacy, dict):
+        return [(None, legacy.get("entries") or [])]
+    return []
+
+
 def _normalize_standings(data: dict) -> list[dict]:
     """
     Convert ESPN standings response to our normalized format.
-    ESPN response structure:
+    ESPN response structure (one child per table; leagues have one, group
+    stages have several, knockout cups have none):
     {
-        "standings": [
+        "children": [
             {
-                "team": {"id": "123", "displayName": "AC Milan"},
-                "stats": [
-                    {"name": "rank", "value": "1"},
-                    {"name": "points", "value": "60"},
+                "name": "Group A",
+                "standings": {"entries": [
+                    {
+                        "team": {"id": "359", "displayName": "Arsenal"},
+                        "stats": [{"name": "rank", "value": 1.0}, {"name": "points", "value": 31.0}, ...]
+                    },
                     ...
-                ]
-            },
-            ...
+                ]}
+            }
         ]
     }
+    Entries from multi-table competitions carry a "group" key.
     """
     standings = []
-    for entry in data.get("standings", []):
-        team = entry.get("team", {})
-        stats_list = entry.get("stats", [])
-        stats = {s["name"]: s["value"] for s in stats_list}
-
-        try:
-            standing_entry = {
-                "team_id": team.get("id", ""),
-                "name": team.get("displayName") or team.get("name", "Unknown"),
-                "position": int(stats.get("rank", 0)),
-                "points": int(stats.get("points", 0)),
-                "played": int(stats.get("matchesPlayed", 0)),
-                "won": int(stats.get("wins", 0)),
-                "drawn": int(stats.get("draws", 0)),
-                "lost": int(stats.get("losses", 0)),
-                "goals_for": int(stats.get("goalsFor", 0)),
-                "goals_against": int(stats.get("goalsAgainst", 0)),
-                "goal_difference": int(stats.get("goalDifferential", 0)),
-            }
-            standings.append(standing_entry)
-        except (ValueError, TypeError) as e:
-            logger.warning(f"Failed to parse standing entry for {team.get('displayName', '?')}: {e}")
-            continue
+    for group, entries in _standing_groups(data):
+        table = []
+        for entry in entries:
+            team = entry.get("team", {})
+            stats = {s.get("name"): s.get("value") for s in entry.get("stats", []) if s.get("name")}
+            try:
+                standing_entry = {
+                    "team_id": str(team.get("id", "")),
+                    "name": team.get("displayName") or team.get("name", "Unknown"),
+                    **{field: _standing_stat(stats, field) for field in _STANDING_STAT_NAMES},
+                }
+            except (ValueError, TypeError) as e:
+                logger.warning(f"Failed to parse standing entry for {team.get('displayName', '?')}: {e}")
+                continue
+            if group:
+                standing_entry["group"] = group
+            table.append(standing_entry)
+        # ESPN does not always list entries in table order; unranked rows go last.
+        table.sort(key=lambda row: row["position"] or float("inf"))
+        standings.extend(table)
 
     return standings
 
