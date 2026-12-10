@@ -365,7 +365,7 @@ def _board_row(view: dict, flash: bool) -> str:
 
 
 def _ordered(group: dict) -> list[dict]:
-    return sorted(group["fixtures"].values(), key=lambda v: (v.get("kickoff") or "", v["home"]["short"]))
+    return sorted(group["fixtures"].values(), key=lambda v: (v.get("kickoff") or "", v["home"]["short"].casefold()))
 
 
 def render_board(group: dict, *, now_utc: datetime, updated: str) -> discord.Embed:

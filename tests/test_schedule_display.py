@@ -57,6 +57,12 @@ class ScheduleEmbedTests(unittest.TestCase):
         )
         self.assertEqual(europa.footer.text, "3 matches")
 
+    def test_matches_in_a_slot_are_alphabetical_ignoring_capitals(self):
+        rows = [fixture("7", "AZ Alkmaar", "Sturm Graz", "2026-12-10T17:45:00Z"),
+                fixture("8", "Anderlecht", "Hoffenheim", "2026-12-10T17:45:00Z")]
+        description = schedule_display.build_schedule_embeds(rows, [])[0].description
+        self.assertLess(description.index("Anderlecht"), description.index("AZ Alkmaar"))
+
     def test_live_and_finished_matches_show_score_and_state(self):
         rows = [
             fixture("5", "Lens", "Bodo/Glimt", "2026-12-10T17:45:00Z", status="2H", score=(2, 0), elapsed=67),

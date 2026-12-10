@@ -96,7 +96,7 @@ def _spotlight_embed(fixtures: list[dict]) -> discord.Embed | None:
 
 def _competition_embed(league_id, matches: list[dict]) -> discord.Embed:
     by_slot: dict[str, list[dict]] = defaultdict(list)
-    for match in sorted(matches, key=lambda m: (m.get("fixture", {}).get("date") or "", _names(m)[0])):
+    for match in sorted(matches, key=lambda m: (m.get("fixture", {}).get("date") or "", _names(m)[0].casefold())):
         by_slot[_kickoff(match)].append(match)
     blocks = []
     for slot, slot_matches in by_slot.items():
