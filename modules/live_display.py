@@ -62,7 +62,8 @@ COMPETITION_COLORS = {
 }
 
 _ANSI_FLASH = "\u001b[1;33m"
-_ANSI_DIM = "\u001b[30m"
+_ANSI_LIVE = "\u001b[32m"
+_ANSI_WINNER = "\u001b[1;37m"
 _ANSI_RESET = "\u001b[0m"
 
 _state: dict | None = None
@@ -311,18 +312,33 @@ def _minute_cell(view: dict) -> str:
     return f"{elapsed}'" if elapsed else "LIVE"
 
 
-def _event_line(event: dict, view: dict) -> str:
-    team = view[event["side"]]["short"] if event["side"] else ""
-    if event["kind"] == "red":
-        icon, tag = "🟥", ""
-    else:
-        icon = "⚽"
-        tag = " (pen)" if event["kind"] == "penalty" else " (og)" if event["kind"] == "own_goal" else ""
-    suffix = f" · {team}" if team else ""
-    return f"{icon} {event['minute']}' {event['player']}{tag}{suffix}"
+def _is_final(view: dict) -> bool:
+    return bool(view["final"]) or view["status"] == "FT"
+
+
+def _goal_tag(kind: str) -> str:
+    return " (pen)" if kind == "penalty" else " (og)" if kind == "own_goal" else ""
+
+
+def _side_lines(events: list[dict]) -> list[str]:
+    """One line per player: "Éderson 14', 90+3' (pen)"; red cards on their own line."""
+    goals: dict[str, list[str]] = {}
+    lines: list[str | list] = []
+    for event in events:
+        if event["kind"] == "red":
+            lines.append(f"🟥 {event['player']} {event['minute']}'")
+            continue
+        minute = f"{event['minute']}'{_goal_tag(event['kind'])}"
+        if event["player"] not in goals:
+            goals[event["player"]] = []
+            lines.append([event["player"], goals[event["player"]]])
+        goals[event["player"]].append(minute)
+    return [line if isinstance(line, str) else f"{line[0]} {', '.join(line[1])}" for line in lines]
 
 
 def _flashing(group: dict, fixture_id: str, now_utc: datetime) -> bool:
+    if _is_final(group["fixtures"].get(fixture_id) or {"final": False, "status": ""}):
+        return False  # a finished match is never shown as a fresh goal
     goal_at = _parse(group["goal_at"].get(fixture_id))
     return goal_at is not None and now_utc - goal_at < GOAL_FLASH
 
@@ -330,23 +346,31 @@ def _flashing(group: dict, fixture_id: str, now_utc: datetime) -> bool:
 def render_card(view: dict, *, flash: bool, updated: str) -> discord.Embed:
     home, away = view["home"], view["away"]
     h, a = view["score"]
-    lines = [f"**{_status_text(view)}**"]
-    if flash:
+    final = _is_final(view)
+    lines = []
+    if flash and not final:
         last_goal = next((e for e in reversed(view["events"]) if e["kind"] != "red"), None)
-        lines.insert(0, f"⚽ **GOAL** · {last_goal['player']} {last_goal['minute']}'" if last_goal else "⚽ **GOAL**")
-    lines += [_event_line(event, view) for event in view["events"][-12:]]
+        lines.append(f"⚽ **GOAL** · {last_goal['player']} {last_goal['minute']}'" if last_goal else "⚽ **GOAL**")
+    lines += [
+        f"{'🟥' if e['kind'] == 'red' else '⚽'} {e['minute']}' {e['player']}{_goal_tag(e['kind'])}"
+        for e in view["events"] if not e["side"]
+    ]
     if view.get("shootout"):
         lines.append(f"Shoot-out: {view['shootout']}")
     embed = discord.Embed(
         title=f"{home['name']} {h} – {a} {away['name']}",
-        description="\n".join(lines),
+        description="\n".join(lines) or None,
         color=_color(view, view["league_id"]),
     )
-    embed.set_author(name=view["league_name"])
+    embed.set_author(name=f"{view['league_name']} · {_status_text(view)}")
+    if any(e["side"] for e in view["events"]):
+        for side in ("home", "away"):
+            side_lines = _side_lines([e for e in view["events"] if e["side"] == side])
+            embed.add_field(name=view[side]["short"], value=("\n".join(side_lines) or "–")[:1024], inline=True)
     logo = view[view.get("focus", "home")].get("logo") if view["spotlight"] else None
     if logo:
         embed.set_thumbnail(url=logo)
-    embed.set_footer(text=f"Updated {updated}")
+    embed.set_footer(text="Final" if final else f"Updated {updated}")
     return embed
 
 
@@ -354,14 +378,21 @@ def _fit(name: str, width: int = NAME_WIDTH) -> str:
     return name if len(name) <= width else name[: width - 1] + "…"
 
 
-def _board_row(view: dict, flash: bool) -> str:
+def _board_row(view: dict, flash: bool, home_width: int = NAME_WIDTH) -> str:
     h, a = view["score"]
-    row = f"{_minute_cell(view):>4}  {_fit(view['home']['short']):>{NAME_WIDTH}} {h}-{a} {_fit(view['away']['short']):<{NAME_WIDTH}}"
+    cell = f"{_minute_cell(view):<4}"
+    home = f"{_fit(view['home']['short']):<{home_width}}"
+    away = _fit(view["away"]["short"])
     if flash:
-        return f"{_ANSI_FLASH}{row} ⚽{_ANSI_RESET}"
-    if view["final"] or view["status"] == "FT":
-        return f"{_ANSI_DIM}{row}{_ANSI_RESET}"
-    return row
+        return f"{_ANSI_FLASH}{cell} {home} {h}-{a} {away} ⚽{_ANSI_RESET}"
+    if _is_final(view):
+        if h != a:  # the winner stands out; everything else keeps the default colour
+            if h > a:
+                home = f"{_ANSI_WINNER}{home.rstrip()}{_ANSI_RESET}" + " " * (len(home) - len(home.rstrip()))
+            else:
+                away = f"{_ANSI_WINNER}{away}{_ANSI_RESET}"
+        return f"{cell} {home} {h}-{a} {away}"
+    return f"{_ANSI_LIVE}{cell}{_ANSI_RESET} {home} {h}-{a} {away}"
 
 
 def _ordered(group: dict) -> list[dict]:
@@ -370,15 +401,20 @@ def _ordered(group: dict) -> list[dict]:
 
 def render_board(group: dict, *, now_utc: datetime, updated: str) -> discord.Embed:
     views = _ordered(group)
-    finished = sum(1 for v in views if v["final"] or v["status"] == "FT")
+    finished = sum(1 for v in views if _is_final(v))
     live = len(views) - finished
     league_id = group["league_id"]
     name = LEAGUE_NAME_MAP.get(league_id, "Football")
     title = f"{name} · {live} live" if live else f"{name} · full time"
     if live and finished:
         title += f" · {finished} finished"
-    rows = [_board_row(v, _flashing(group, v["id"], now_utc)) for v in views]
+    home_width = max(len(_fit(v["home"]["short"])) for v in views)
+    rows = [_board_row(v, _flashing(group, v["id"], now_utc), home_width) for v in views]
     embed = discord.Embed(title=title, description="```ansi\n" + "\n".join(rows) + "\n```", color=_color(None, league_id))
+    if not live:
+        goals = sum(sum(v["score"]) for v in views)
+        embed.set_footer(text=f"{len(views)} matches · {goals} goal{'' if goals == 1 else 's'} · Final")
+        return embed
     last = max(
         ((group["goal_at"][v["id"]], v) for v in views if v["id"] in group["goal_at"]),
         key=lambda item: item[0],

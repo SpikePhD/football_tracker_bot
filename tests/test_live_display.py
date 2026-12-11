@@ -81,9 +81,10 @@ class LiveDisplayTests(unittest.TestCase):
         self.assertEqual(list(self.open_groups()), ["spotlight"])
         card = self.posts[-1]["embeds"][0]
         self.assertEqual(card.title, "AC Milan 2 – 1 Sunderland")
-        self.assertEqual(card.author.name, "Europa League")
-        self.assertIn("🟢 LIVE 78'", card.description)
-        self.assertIn("⚽ 77' Pulisic (pen) · AC Milan", card.description)
+        self.assertEqual(card.author.name, "Europa League · 🟢 LIVE 78'")
+        self.assertEqual([(f.name, f.value) for f in card.fields],
+                         [("AC Milan", "Leão 12'\nPulisic 77' (pen)"), ("Sunderland", "Isidor 41'")])
+        self.assertTrue(card.footer.text.startswith("Updated "))
         self.assertEqual(card.thumbnail.url, "https://logos.example/1.png")
         self.assertEqual(card.colour.value, 0xE4002B)
 
@@ -157,7 +158,8 @@ class LiveDisplayTests(unittest.TestCase):
         final = match("1", "Anderlecht", "Hoffenheim", (2, 0), status="FT", elapsed=90)
         asyncio.run(live_display.finalize_fixture(None, final, T0 + timedelta(minutes=100)))
 
-        self.assertIn("Full time", self.posts[-1]["embeds"][0].description)
+        self.assertIn("Full time", self.posts[-1]["embeds"][0].author.name)
+        self.assertEqual(self.posts[-1]["embeds"][0].footer.text, "Final")
         self.assertEqual(self.open_groups(), {})
         self.assertTrue(live_display.has_fixture("1"))
         live_display.observe(match("1", "Anderlecht", "Hoffenheim", (2, 0), elapsed=90), T0 + timedelta(minutes=101))
@@ -172,7 +174,7 @@ class LiveDisplayTests(unittest.TestCase):
         fixed = match("1", "Anderlecht", "Hoffenheim", (1, 0), status="FT",
                       goals=[(12, "Dendoncker", "Anderlecht", "Normal Goal")])
         asyncio.run(live_display.finalize_fixture(None, fixed, T0 + timedelta(minutes=120)))
-        self.assertIn("Dendoncker", self.posts[-1]["embeds"][0].description)
+        self.assertIn("Dendoncker 12'", self.posts[-1]["embeds"][0].fields[0].value)
         self.assertEqual(self.posts[-1]["message_id"], 1001)
         self.assertFalse(self.posts[-1]["bump"])
 
@@ -199,14 +201,54 @@ class LiveDisplayTests(unittest.TestCase):
         asyncio.run(live_display.finalize_fixture(None, match("1", "Anderlecht", "Hoffenheim", status="FT"), T0))
         board = self.posts[-1]["embeds"][0]
         self.assertEqual(board.title, "Europa League · 2 live · 1 finished")
-        self.assertIn("  FT", board.description)
+        self.assertIn("\nFT   Anderlecht 0-0 Hoffenheim\n", board.description)
         self.assertIn("board:3", self.open_groups())
+
+    def test_goal_just_before_full_time_is_not_left_highlighted(self):
+        for fid, home, away in (("1", "Anderlecht", "Hoffenheim"), ("2", "Marseille", "Celta Vigo"), ("3", "Omonia", "Celtic")):
+            live_display.observe(match(fid, home, away), T0)
+        goal = [(90, "Idah", "Celtic", "Normal Goal")]
+        live_display.observe(match("3", "Omonia", "Celtic", (0, 1), elapsed=90, goals=goal), T0)
+        self.flush(T0)
+        self.assertIn("\u001b[1;33m", self.posts[-1]["embeds"][0].description)
+        for fid, home, away, score, goals in (("1", "Anderlecht", "Hoffenheim", (0, 0), []),
+                                              ("2", "Marseille", "Celta Vigo", (0, 0), []),
+                                              ("3", "Omonia", "Celtic", (0, 1), goal)):
+            final = match(fid, home, away, score, status="FT", goals=goals)
+            asyncio.run(live_display.finalize_fixture(None, final, T0 + timedelta(minutes=1)))
+        board = self.posts[-1]["embeds"][0]
+        self.assertNotIn("\u001b[1;33m", board.description)
+        self.assertIn("Omonia     0-1 \u001b[1;37mCeltic\u001b[0m", board.description)
+        self.assertEqual(board.title, "Europa League · full time")
+        self.assertEqual(board.footer.text, "3 matches · 1 goal · Final")
+
+    def test_card_hides_the_goal_banner_once_the_match_is_over(self):
+        goal = [(90, "Leão", "AC Milan", "Normal Goal")]
+        live_display.observe(match("1", "AC Milan", "Sunderland", elapsed=89, home_id="103"), T0)
+        live_display.observe(match("1", "AC Milan", "Sunderland", (1, 0), elapsed=90, home_id="103", goals=goal), T0)
+        self.flush(T0)
+        self.assertIn("GOAL", self.posts[-1]["embeds"][0].description)
+        final = match("1", "AC Milan", "Sunderland", (1, 0), status="FT", home_id="103", goals=goal)
+        asyncio.run(live_display.finalize_fixture(None, final, T0 + timedelta(minutes=1)))
+        card = self.posts[-1]["embeds"][0]
+        self.assertIsNone(card.description)
+        self.assertEqual(card.author.name, "Europa League · Full time")
+        self.assertEqual(card.fields[0].value, "Leão 90'")
+
+    def test_repeat_scorers_share_one_line(self):
+        goals = [(14, "Éderson", "Atalanta", "Normal Goal"), (38, "Rowe", "Atalanta", "Normal Goal"),
+                 (64, "Rowe", "Atalanta", "Normal Goal"), (90, "Éderson", "Atalanta", "Penalty")]
+        live_display.observe(match("1", "Riga FC", "Atalanta", (0, 4), elapsed=90, away_id="103", goals=goals), T0)
+        self.flush(T0)
+        fields = self.posts[-1]["embeds"][0].fields
+        self.assertEqual([(f.name, f.value) for f in fields],
+                         [("Riga FC", "–"), ("Atalanta", "Éderson 14', 90' (pen)\nRowe 38', 64'")])
 
     def test_match_not_seen_for_45_minutes_is_shown_as_ended_and_closed(self):
         live_display.observe(match("1", "Anderlecht", "Hoffenheim"), T0)
         self.flush(T0)
         self.flush(T0 + timedelta(minutes=46))
-        self.assertIn("Full time", self.posts[-1]["embeds"][0].description)
+        self.assertIn("Full time", self.posts[-1]["embeds"][0].author.name)
         self.assertEqual(self.open_groups(), {})
 
     def test_spotlight_overflow_goes_to_the_competition_board(self):
