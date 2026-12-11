@@ -1013,6 +1013,72 @@ async def fetch_next_match_for_team(session: aiohttp.ClientSession, team_name: s
     return result[1][0] if result and result[1] else None
 
 
+_TENNIS_LOOKBACK_CHUNK_DAYS = 30
+_TENNIS_LOOKBACK_CHUNKS = 6
+_TENNIS_LOOKAHEAD_DAYS = 14
+
+
+async def fetch_tennis_rankings(session: aiohttp.ClientSession, tour: str) -> list[dict] | None:
+    """Current ATP or WTA singles ranking, best first (any player, not only tracked ones)."""
+    return await espn_tennis_client.fetch_rankings(session, tour.lower())
+
+
+async def fetch_tennis_player(session: aiohttp.ClientSession, query: str, *, recent: int = 3) -> dict | None:
+    """
+    Ranking, profile, recent results and upcoming matches for any ranked player.
+    Recent results are looked up a month at a time, going back up to six months, and
+    only on the player's own tour. Returns None when no ranked player matches.
+    """
+    from utils.team_aliases import best_name_match
+
+    rankings = []
+    for tour in ("atp", "wta"):
+        rankings += await espn_tennis_client.fetch_rankings(session, tour) or []
+    name = best_name_match(query, [row["name"] for row in rankings])
+    if not name:
+        return None
+    row = next(r for r in rankings if r["name"] == name)
+    tour = row["tour"].lower()
+    profile = await espn_tennis_client.fetch_player_profile(session, tour, row["id"]) if row["id"] else {}
+
+    def plays(match: dict) -> bool:
+        return name in (match.get("player_a"), match.get("player_b"))
+
+    today = utc_now().date()
+    finished, upcoming, live, complete = [], [], [], True
+    end = today + timedelta(days=_TENNIS_LOOKAHEAD_DAYS)
+    searched_from = today
+    for chunk in range(_TENNIS_LOOKBACK_CHUNKS):
+        start = (today if chunk == 0 else end) - timedelta(days=_TENNIS_LOOKBACK_CHUNK_DAYS)
+        matches = await espn_tennis_client.fetch_singles_matches_in_range(
+            session, tour, start.strftime("%Y%m%d"), end.strftime("%Y%m%d"),
+        )
+        if matches is None:
+            complete = False
+            break
+        searched_from = start
+        for match in filter(plays, matches):
+            state = match.get("status", {}).get("state")
+            (finished if state == "post" else live if state == "in" else upcoming).append(match)
+        if len(finished) >= recent:
+            break
+        end = start - timedelta(days=1)
+    finished.sort(key=lambda m: m.get("start_time") or "", reverse=True)
+    upcoming.sort(key=lambda m: m.get("start_time") or "")
+    return {
+        "name": name,
+        "tour": row["tour"],
+        "rank": row["rank"],
+        "points": row["points"],
+        **profile,
+        "live": live,
+        "recent": finished[:recent],
+        "upcoming": upcoming[:3],
+        "searched_back_to": searched_from.isoformat(),
+        "complete": complete,
+    }
+
+
 def _reset_enrich_state_for_today() -> None:
     global _enrich_attempted_date, _api_fixture_id_cache_date
     global _api_live_fixtures_cache, _api_live_fixtures_cache_ts

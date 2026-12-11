@@ -71,7 +71,7 @@ class TennisCardTests(unittest.TestCase):
         finished = tennis(status="FT", winner="Carlos Alcaraz", sets=[{"a": 4, "b": 6}, {"a": 3, "b": 6}])
         embeds = tennis_display.tennis_command_embeds([tennis()], [tennis(status="NS", sets=[])], [finished], 7)
         self.assertEqual([e.title for e in embeds], ["Jannik Sinner v Carlos Alcaraz", "Upcoming · next 7 days", "Finished today"])
-        self.assertIn("🏆 Carlos Alcaraz d. **Jannik Sinner** · 4-6 3-6", embeds[2].description)
+        self.assertIn("🏆 Carlos Alcaraz d. **Jannik Sinner** · 6-4 6-3", embeds[2].description)
 
 
 class TennisLoopEmbedTests(unittest.TestCase):

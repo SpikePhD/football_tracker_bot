@@ -31,6 +31,8 @@ from modules import api_provider
 from modules.admin import owner_only
 from modules.discord_poster import post_new_message_to_context
 from modules.football_memory import load_memory
+from modules.tennis_display import sets_inline
+from utils.tennis_lifecycle import tennis_final_result_reason
 from utils.team_aliases import best_name_match, mentioned_names, norm
 from utils.time_utils import bot_now, to_bot_tz
 
@@ -106,6 +108,33 @@ TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "get_tennis_player",
+            "description": "A tennis player's ranking, age, live and upcoming matches, recent results with scores, and latest ESPN headlines (injuries, withdrawals). Any ranked ATP or WTA player.",
+            "parameters": {
+                "type": "object",
+                "properties": {"player": {"type": "string", "description": "Player name or surname, e.g. 'Sinner'"}},
+                "required": ["player"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_tennis_rankings",
+            "description": "Current ATP or WTA singles ranking (top players with points).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "tour": {"type": "string", "enum": ["ATP", "WTA"]},
+                    "top": {"type": "integer", "description": "How many players (1-20)"},
+                },
+                "required": ["tour"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "web_search",
             "description": "Search the web. Use for news, injuries, transfers, coaches, player facts and anything the other tools do not cover. One focused query in plain words (no dates, no site: operators); do not repeat similar queries.",
             "parameters": {
@@ -119,13 +148,15 @@ TOOLS = [
 
 RULES = """
 How to answer:
-- Use the bot's data tools first (get_standings, get_team_info, get_team_matches, get_todays_matches). Use web_search only for what they do not cover (news, injuries, transfers, coaches, player details), or when they return nothing.
+- Use the bot's data tools first: get_standings, get_team_info, get_team_matches and get_todays_matches for football; get_tennis_player and get_tennis_rankings for tennis. Use web_search only for what they do not cover (news, injuries, transfers, coaches, player details), or when they return nothing.
 - Never state a current fact (score, standing, age, coach, injury, transfer) from your own memory; get it from a tool. Timeless history (e.g. a past final) may come from memory.
 - Search once with a focused query. Only search again, with different words, if the first results were clearly about something else.
 - Do not put dates or years in search queries; the search already includes recent news.
 - Web results may be old. Dated results come from the past month; undated ones can be years old. For anything "current" (injuries, coach, form) trust dated results first, and say so when you only found older information.
 - Answer the question asked, briefly, in the user's language. Do not paste whole tables unless asked.
 - Points belong to one competition. Never add points from different competitions together.
+- Report only matches and dates that a tool returned. If a tool says nothing is scheduled, say so; do not work out fixtures from headlines.
+- For a tennis player's injury, form or news, call get_tennis_player first: its ESPN headlines are dated. Search the web only for more detail.
 - Read results the way a fan would: several recent articles quoting someone as a club's coach mean he is the coach. Say you are not sure only when the results really do not say, and never invent facts that are not in them.
 - End with one last line in exactly this form: SOURCES: followed by the ids of the web results you relied on (e.g. SOURCES: S2, S4), or "SOURCES: bot data" if you used only the bot's data, or "SOURCES: none". Write no other source lines.
 """.strip()
@@ -200,6 +231,49 @@ def _match_text(match: dict) -> str:
     if goals.get("home") is None:
         return f"{when} · {home} v {away} · {league}"
     return f"{when} · {home} {goals['home']}-{goals['away']} {away} · {league}"
+
+
+def _tennis_match_text(match: dict) -> str:
+    when = to_bot_tz(match["start_time"]).strftime("%a %d %b %Y %H:%M") if match.get("start_time") else "TBD"
+    context = " · ".join(p for p in (match.get("event_name"), match.get("round")) if p)
+    a, b, winner = match.get("player_a"), match.get("player_b"), match.get("winner")
+    if (match.get("status") or {}).get("state") != "post":
+        score = sets_inline(match)
+        return f"{when} · {a} v {b}{' · ' + score if score else ''} · {context}"
+    if winner:
+        loser = b if winner == a else a
+        head = f"{winner} beat {loser}"
+    else:
+        head = f"{a} v {b}, no winner recorded"
+    extra = " · ".join(p for p in (sets_inline(match, winner_first=bool(winner)), tennis_final_result_reason(match)) if p)
+    return f"{when} · {head}{' · ' + extra if extra else ''} · {context}"
+
+
+def _tennis_player_text(player: dict) -> str:
+    facts = [f"{player['tour']} no. {player['rank']} ({player['points']} pts)"]
+    if player.get("age"):
+        facts.append(f"age {player['age']}")
+    if player.get("hand"):
+        facts.append(f"{player['hand'].lower()}-handed")
+    lines = [f"{player['name']}: " + ", ".join(facts)]
+    if player.get("live"):
+        lines.append("Live now:")
+        lines += [f"- {_tennis_match_text(m)}" for m in player["live"]]
+    if player.get("upcoming"):
+        lines.append("Upcoming:")
+        lines += [f"- {_tennis_match_text(m)}" for m in player["upcoming"]]
+    else:
+        lines.append("Upcoming: no match scheduled in the next 14 days (team events like the Davis Cup are not covered).")
+    if player.get("recent"):
+        lines.append("Recent results, newest first (scores from the winner's side):")
+        lines += [f"- {_tennis_match_text(m)}" for m in player["recent"]]
+    if not player.get("recent"):
+        note = "" if player.get("complete", True) else " (the results service did not answer for older dates)"
+        lines.append(f"No singles results since {player['searched_back_to']}{note}.")
+    if player.get("news"):
+        lines.append("Latest ESPN headlines:")
+        lines += [f"- {n['date']}: {n['headline']}" for n in player["news"]]
+    return "\n".join(lines)
 
 
 def _similar(a: str, b: str) -> bool:
@@ -522,6 +596,20 @@ class Ask(commands.Cog):
                 if not matches:
                     return f"{team_name}: no {'upcoming fixtures' if upcoming else 'recent results'} found."
                 return f"{label} for {team_name}:\n" + "\n".join(_match_text(m) for m in matches)
+
+            if name == "get_tennis_player":
+                player = await api_provider.fetch_tennis_player(session, str(args.get("player", "")))
+                if not player:
+                    return f"No ranked ATP or WTA player matches '{args.get('player')}'."
+                return _tennis_player_text(player)
+
+            if name == "get_tennis_rankings":
+                tour = str(args.get("tour") or "ATP").upper()
+                top = max(1, min(20, int(args.get("top") or 10)))
+                rows = await api_provider.fetch_tennis_rankings(session, "wta" if tour == "WTA" else "atp")
+                if not rows:
+                    return f"Could not load the {tour} ranking."
+                return f"{tour} singles ranking:\n" + "\n".join(f"{r['rank']}. {r['name']} {r['points']} pts" for r in rows[:top])
 
             if name == "get_todays_matches":
                 matches = await api_provider.fetch_day(session)

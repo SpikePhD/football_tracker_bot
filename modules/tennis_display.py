@@ -87,12 +87,21 @@ def score_table(match: dict) -> str:
     return "```ansi\n" + "\n".join(rows) + "\n```"
 
 
-def sets_inline(match: dict) -> str:
-    """Compact set scores: "6-4 3-6 7-6⁵"."""
+def sets_inline(match: dict, *, winner_first: bool = False) -> str:
+    """
+    Compact set scores: "6-4 3-6 7-6⁵", the tiebreak showing the loser's points.
+    Scores read from player A's side, or from the winner's side with winner_first.
+    """
+    first, second = "a", "b"
+    if winner_first and match.get("winner") and match.get("winner") == match.get("player_b"):
+        first, second = "b", "a"
     parts = []
     for s in _played_sets(match):
-        tiebreak = s.get("a_tb") if s.get("a_tb") is not None else s.get("b_tb")
-        parts.append(f"{s['a']}-{s['b']}" + (str(tiebreak).translate(_SUPERSCRIPT) if tiebreak is not None else ""))
+        part = f"{s[first]}-{s[second]}"
+        tiebreaks = [t for t in (s.get(f"{first}_tb"), s.get(f"{second}_tb")) if t is not None]
+        if tiebreaks:
+            part += str(min(int(t) for t in tiebreaks)).translate(_SUPERSCRIPT)
+        parts.append(part)
     return " ".join(parts)
 
 
@@ -146,7 +155,7 @@ def _result_line(match: dict) -> str:
     else:
         loser = match.get("player_b") if winner == match.get("player_a") else match.get("player_a")
         head = f"🏆 {_bold_tracked(winner)} d. {_bold_tracked(loser)}"
-    tail = " · ".join(part for part in (sets_inline(match), tennis_final_result_reason(match)) if part)
+    tail = " · ".join(part for part in (sets_inline(match, winner_first=bool(winner)), tennis_final_result_reason(match)) if part)
     return f"{head} · {tail}" if tail else head
 
 

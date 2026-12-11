@@ -110,7 +110,8 @@ def _extract_sets(competitors: list[dict]) -> list[dict]:
     return sets
 
 
-def _competition_to_match(event: dict, competition: dict, tour: str) -> dict | None:
+def _competition_to_match(event: dict, competition: dict, tour: str, *, include=None) -> dict | None:
+    """include(name) decides which players' matches to keep; tracked players by default."""
     competitors = competition.get("competitors") or []
     if len(competitors) < 2:
         return None
@@ -121,7 +122,8 @@ def _competition_to_match(event: dict, competition: dict, tour: str) -> dict | N
     a_name = (a.get("athlete") or {}).get("displayName") or "Player A"
     b_name = (b.get("athlete") or {}).get("displayName") or "Player B"
 
-    if not (_is_tracked_player(a_name) or _is_tracked_player(b_name)):
+    include = include or _is_tracked_player
+    if not (include(a_name) or include(b_name)):
         return None
 
     status_type = (competition.get("status") or {}).get("type") or {}
@@ -224,3 +226,116 @@ async def fetch_tennis_sources(
             _warn_source_failure(tour, date_str, "other", "unexpected fetch failure")
             normalized.append(TennisSourceResult(tour, date_str, (), False, "other"))
     return normalized
+
+
+# ── Any player (used by !ask) ──────────────────────────────────────────────────
+# These lookups cover every ranked player, not only tracked ones. Results are cached
+# because a month of one tour's scoreboard is a few megabytes.
+
+ESPN_TENNIS_ATHLETE_BASE = "https://site.web.api.espn.com/apis/common/v3/sports/tennis"
+_RANKINGS_TTL_SEC = 6 * 3600
+_PROFILE_TTL_SEC = 3600
+_RANGE_TTL_SEC = 3600
+_rankings_cache: dict[str, tuple[float, list]] = {}
+_profile_cache: dict[tuple, tuple[float, dict]] = {}
+_range_cache: dict[tuple, tuple[float, list]] = {}
+
+
+async def _get_json(session: aiohttp.ClientSession, url: str, timeout: aiohttp.ClientTimeout = ESPN_TIMEOUT) -> dict | None:
+    try:
+        async with session.get(url, timeout=timeout) as response:
+            if response.status != 200:
+                logger.warning("espn_tennis_client: HTTP %s for %s", response.status, url)
+                return None
+            return await response.json(content_type=None)
+    except Exception as e:
+        logger.warning("espn_tennis_client: request failed for %s: %s", url, e)
+        return None
+
+
+def _cached(cache: dict, key, ttl: float):
+    hit = cache.get(key)
+    return hit[1] if hit and time.monotonic() - hit[0] < ttl else None
+
+
+async def fetch_rankings(session: aiohttp.ClientSession, tour: str) -> list[dict] | None:
+    """Current singles ranking for a tour: [{rank, points, name, id, tour}], best first."""
+    cached = _cached(_rankings_cache, tour, _RANKINGS_TTL_SEC)
+    if cached is not None:
+        return cached
+    data = await _get_json(session, f"{ESPN_TENNIS_BASE}/{tour}/rankings")
+    if data is None:
+        return None
+    ranking = (data.get("rankings") or [{}])[0]
+    rows = []
+    for row in ranking.get("ranks") or []:
+        athlete = row.get("athlete") or {}
+        if not athlete.get("displayName"):
+            continue
+        rows.append({
+            "rank": row.get("current"),
+            "points": int(row.get("points") or 0),
+            "name": athlete["displayName"],
+            "id": str(athlete.get("id") or ""),
+            "tour": tour.upper(),
+        })
+    _rankings_cache[tour] = (time.monotonic(), rows)
+    return rows
+
+
+async def fetch_player_profile(session: aiohttp.ClientSession, tour: str, athlete_id: str) -> dict:
+    """Age, height, hand and the latest dated ESPN headlines for a player ({} on failure)."""
+    key = (tour, athlete_id)
+    cached = _cached(_profile_cache, key, _PROFILE_TTL_SEC)
+    if cached is not None:
+        return cached
+    base = f"{ESPN_TENNIS_ATHLETE_BASE}/{tour}/athletes/{athlete_id}"
+    athlete_data, overview = await asyncio.gather(_get_json(session, base), _get_json(session, f"{base}/overview"))
+    athlete = (athlete_data or {}).get("athlete") or {}
+    profile = {
+        "age": athlete.get("age"),
+        "height": athlete.get("displayHeight"),
+        "hand": (athlete.get("hand") or {}).get("displayValue"),
+        "news": [
+            {"date": (item.get("lastModified") or "")[:10], "headline": item.get("headline") or ""}
+            for item in (overview or {}).get("news") or []
+            if item.get("headline")
+        ][:4],
+    }
+    if athlete_data is not None:
+        _profile_cache[key] = (time.monotonic(), profile)
+    return profile
+
+
+async def fetch_singles_matches_in_range(
+    session: aiohttp.ClientSession, tour: str, start_yyyymmdd: str, end_yyyymmdd: str,
+) -> list[dict] | None:
+    """Every singles match of a tour between two dates (one request, cached), or None on failure."""
+    key = (tour, start_yyyymmdd, end_yyyymmdd)
+    cached = _cached(_range_cache, key, _RANGE_TTL_SEC)
+    if cached is not None:
+        return cached
+    data = await _get_json(
+        session,
+        f"{ESPN_TENNIS_BASE}/{tour}/scoreboard?dates={start_yyyymmdd}-{end_yyyymmdd}",
+        timeout=aiohttp.ClientTimeout(total=30),
+    )
+    if data is None:
+        return None
+    matches = []
+    for event in data.get("events", []):
+        groupings = event.get("groupings") or []
+        for grouping in groupings:
+            if "singles" not in ((grouping.get("grouping") or {}).get("slug") or ""):
+                continue
+            for competition in grouping.get("competitions") or []:
+                match = _competition_to_match(event, competition, tour, include=lambda _name: True)
+                if match:
+                    matches.append(match)
+        if not groupings:
+            for competition in event.get("competitions") or []:
+                match = _competition_to_match(event, competition, tour, include=lambda _name: True)
+                if match:
+                    matches.append(match)
+    _range_cache[key] = (time.monotonic(), matches)
+    return matches

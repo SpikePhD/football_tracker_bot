@@ -263,3 +263,74 @@ class EspnTeamScheduleTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def tennis_match(a, b, winner, sets, *, state="post", start="2026-07-12T13:00Z", event="Wimbledon", round_name="Final"):
+    return {"player_a": a, "player_b": b, "winner": winner, "start_time": start, "event_name": event, "round": round_name,
+            "status": {"state": state, "short": "FT" if state == "post" else "NS"}, "sets": sets}
+
+
+class TennisToolTests(unittest.TestCase):
+    def setUp(self):
+        from utils import espn_tennis_client
+        self.client = espn_tennis_client
+        for cache in (espn_tennis_client._rankings_cache, espn_tennis_client._profile_cache, espn_tennis_client._range_cache):
+            cache.clear()
+
+    def test_scores_read_from_the_winners_side_with_the_losers_tiebreak(self):
+        from modules.tennis_display import sets_inline
+        final = tennis_match("Alexander Zverev", "Jannik Sinner", "Jannik Sinner",
+                             [{"a": 7, "b": 6, "a_tb": 9, "b_tb": 7}, {"a": 3, "b": 6}, {"a": 4, "b": 6}])
+        self.assertEqual(sets_inline(final), "7-6⁷ 3-6 4-6")
+        self.assertEqual(sets_inline(final, winner_first=True), "6-7⁷ 6-3 6-4")
+        text = ask_module._tennis_match_text(final)
+        self.assertIn("Jannik Sinner beat Alexander Zverev · 6-7⁷ 6-3 6-4 · Wimbledon · Final", text)
+
+    def test_player_text_says_when_nothing_is_scheduled(self):
+        player = {"name": "Carlos Alcaraz", "tour": "ATP", "rank": 3, "points": 7600, "age": 23, "hand": "Right",
+                  "live": [], "upcoming": [], "recent": [], "searched_back_to": "2026-06-14", "complete": True,
+                  "news": [{"date": "2026-11-29", "headline": "Alcaraz bid for first Davis Cup ends"}]}
+        text = ask_module._tennis_player_text(player)
+        self.assertIn("ATP no. 3 (7600 pts), age 23, right-handed", text)
+        self.assertIn("Upcoming: no match scheduled in the next 14 days", text)
+        self.assertIn("No singles results since 2026-06-14.", text)
+        self.assertIn("- 2026-11-29: Alcaraz bid for first Davis Cup ends", text)
+
+    def test_range_scoreboard_keeps_every_singles_match_and_skips_doubles(self):
+        def comp(a, b):
+            return {"id": a, "date": "2026-07-12T13:00Z", "status": {"type": {"state": "post"}},
+                    "competitors": [{"athlete": {"displayName": a}, "winner": True, "linescores": [{"value": 6}]},
+                                    {"athlete": {"displayName": b}, "linescores": [{"value": 4}]}]}
+        payload = {"events": [{"id": "1", "name": "Wimbledon", "groupings": [
+            {"grouping": {"slug": "mens-singles"}, "competitions": [comp("Player One", "Player Two")]},
+            {"grouping": {"slug": "mens-doubles"}, "competitions": [comp("Pair A", "Pair B")]},
+        ]}]}
+        with patch.object(self.client, "_get_json", AsyncMock(return_value=payload)) as get:
+            matches = asyncio.run(self.client.fetch_singles_matches_in_range(None, "atp", "20260601", "20260731"))
+            asyncio.run(self.client.fetch_singles_matches_in_range(None, "atp", "20260601", "20260731"))
+        self.assertEqual([(m["player_a"], m["winner"]) for m in matches], [("Player One", "Player One")])
+        self.assertEqual(get.await_count, 1)  # cached
+
+    def test_player_lookup_walks_back_a_month_at_a_time_until_it_finds_results(self):
+        from datetime import datetime, timezone
+        rankings = [{"rank": 2, "points": 7950, "name": "Jannik Sinner", "id": "3623", "tour": "ATP"}]
+        old = tennis_match("Alexander Zverev", "Jannik Sinner", "Jannik Sinner", [{"a": 4, "b": 6}])
+        ranges = []
+
+        async def fake_range(session, tour, start, end):
+            ranges.append((tour, start, end))
+            return [old] if len(ranges) == 3 else []
+
+        with patch.object(api_provider, "utc_now", return_value=datetime(2026, 12, 11, tzinfo=timezone.utc)), \
+             patch.object(self.client, "fetch_rankings", AsyncMock(side_effect=[rankings, []])), \
+             patch.object(self.client, "fetch_player_profile", AsyncMock(return_value={"age": 25, "news": []})), \
+             patch.object(self.client, "fetch_singles_matches_in_range", side_effect=fake_range):
+            player = asyncio.run(api_provider.fetch_tennis_player(None, "sinner", recent=1))
+        self.assertEqual(player["name"], "Jannik Sinner")
+        self.assertEqual(player["recent"], [old])
+        self.assertEqual(ranges, [("atp", "20261111", "20261225"), ("atp", "20261011", "20261110"), ("atp", "20260910", "20261010")])
+        self.assertEqual(player["searched_back_to"], "2026-09-10")
+
+    def test_unknown_player(self):
+        with patch.object(self.client, "fetch_rankings", AsyncMock(return_value=[])):
+            self.assertIsNone(asyncio.run(api_provider.fetch_tennis_player(None, "Nobody")))

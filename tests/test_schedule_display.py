@@ -88,7 +88,7 @@ class ScheduleEmbedTests(unittest.TestCase):
         self.assertEqual(tennis.title, "🎾 Tennis")
         self.assertEqual(tennis.description,
                          "`14:00` **Jannik Sinner** v Carlos Alcaraz\n-# ATP · Finals\n"
-                         "`FT` 🏆 **Jannik Sinner** d. Carlos Alcaraz · 6-4 7-6⁷\n-# ATP · Finals")
+                         "`FT` 🏆 **Jannik Sinner** d. Carlos Alcaraz · 6-4 7-6⁵\n-# ATP · Finals")
         self.assertEqual(tennis.footer.text, "2 matches")
 
     def test_header_summarises_the_day(self):
