@@ -47,17 +47,20 @@ class ScheduleEmbedTests(unittest.TestCase):
     def test_spotlight_first_then_competitions_by_first_kickoff(self):
         embeds = schedule_display.build_schedule_embeds(TODAY, [])
         self.assertEqual([e.title for e in embeds], ["⭐ Spotlight", "Conference League", "Europa League"])
-        spot = embeds[0].fields[0]
-        self.assertEqual(spot.name, "21:00 · Europa League")
-        self.assertEqual(spot.value, "**AC Milan** v Sunderland")
+        self.assertEqual(embeds[0].description, "`21:00` **AC Milan** v Sunderland\n-# Europa League")
 
     def test_competition_groups_matches_by_kickoff_and_marks_spotlight(self):
         europa = schedule_display.build_schedule_embeds(TODAY, [])[2]
         self.assertEqual(
             europa.description,
-            "**18:45**\nAnderlecht v TSG Hoffenheim\nMarseille v Celta Vigo\n\n**21:00**\n⭐ **AC Milan** v Sunderland",
+            "```ansi\n"
+            "18:45 Anderlecht  v  TSG Hoffenheim\n"
+            "      Marseille   v  Celta Vigo\n"
+            "\n"
+            "21:00 \u001b[1;33mAC Milan    v  Sunderland ⭐\u001b[0m\n"
+            "```",
         )
-        self.assertEqual(europa.footer.text, "3 matches")
+        self.assertEqual(europa.footer.text, "3 matches · 18:45 / 21:00")
 
     def test_matches_in_a_slot_are_alphabetical_ignoring_capitals(self):
         rows = [fixture("7", "AZ Alkmaar", "Sturm Graz", "2026-12-10T17:45:00Z"),
@@ -71,13 +74,25 @@ class ScheduleEmbedTests(unittest.TestCase):
             fixture("6", "PSV", "Atlético", "2026-12-10T17:45:00Z", status="FT", score=(1, 1)),
         ]
         description = schedule_display.build_schedule_embeds(rows, [])[0].description
-        self.assertIn("🟢 `67'` Lens 2-0 Bodo/Glimt", description)
-        self.assertIn("`FT` PSV 1-1 Atlético", description)
+        self.assertIn("\u001b[32m67'  \u001b[0m Lens 2-0 Bodo/Glimt", description)
+        self.assertIn("\nFT    PSV  1-1 Atlético", description)
 
     def test_tennis_embed_only_when_there_is_tennis(self):
         self.assertNotIn("🎾 Tennis", [e.title for e in schedule_display.build_schedule_embeds(TODAY, [])])
         tennis = schedule_display.build_schedule_embeds([], ["- 14:00 - Sinner vs Alcaraz"])[0]
         self.assertEqual((tennis.title, tennis.description), ("🎾 Tennis", "14:00 - Sinner vs Alcaraz"))
+
+    def test_header_summarises_the_day(self):
+        with patch.object(schedule_display, "bot_now", return_value=NOW):
+            header = schedule_display.header_text("Good morning!", TODAY)
+        self.assertEqual(header, "Good morning!\n**Thursday 10 December**\n"
+                                 "-# 4 matches in 2 competitions · first kick-off 16:30")
+
+    def test_long_team_names_are_shortened_in_the_table(self):
+        row = [fixture("9", "Kairat Almaty", "Universitatea Craiova", "2026-12-10T15:30:00Z", league_id=848)]
+        row[0]["teams"]["away"]["short_name"] = "U Craiova"
+        description = schedule_display.build_schedule_embeds(row, [])[0].description
+        self.assertIn("16:30 Kairat Almaty  v  U Craiova", description)
 
     def test_empty_day(self):
         embeds = schedule_display.build_schedule_embeds([], [])
@@ -116,14 +131,14 @@ class DailyScheduleMessageTests(unittest.TestCase):
     def test_morning_post_creates_todays_message_with_greeting_and_date(self):
         self.assertTrue(self.post(refresh=False))
         self.assertIsNone(self.calls[0]["message_id"])
-        self.assertEqual(self.calls[0]["content"], "Good morning!\n**Thursday 10 December**")
+        self.assertEqual(self.calls[0]["content"], "Good morning!\n**Thursday 10 December**\n-# 4 matches in 2 competitions · first kick-off 16:30")
         self.assertEqual(self.saved["message_ids"], [701])
 
     def test_restart_refreshes_todays_message_instead_of_posting_again(self):
         self.post(refresh=False)
         self.post(refresh=True, greeting="I'm back!")
         self.assertEqual(self.calls[1]["message_id"], 701)
-        self.assertEqual(self.calls[1]["content"], "Good morning!\n**Thursday 10 December**")
+        self.assertEqual(self.calls[1]["content"], "Good morning!\n**Thursday 10 December**\n-# 4 matches in 2 competitions · first kick-off 16:30")
 
     def test_restart_with_no_schedule_today_posts_one(self):
         self.saved.update(date="2026-12-09", message_ids=[555], content="old")
