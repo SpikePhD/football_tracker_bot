@@ -1,8 +1,17 @@
 # cogs/ask.py
+"""
+!ask: a football question answered by the LLM, with tools.
+
+The model gets the bot's own data first (standings, team records and scorers kept
+in football memory; next and recent matches from ESPN; today's tracked matches) and
+the web as a fallback. Each search result has an id; the model ends its answer with
+the ids it relied on and only those are shown as sources.
+"""
+
+import asyncio
 import json
 import logging
 import re
-import asyncio
 from collections import deque
 from urllib.parse import urlparse
 
@@ -17,92 +26,185 @@ from config import (
     LLM_MODEL,
     LLM_SYSTEM_PROMPT,
     TRUSTED_SPORT_DOMAINS,
-    WEB_SEARCH_MIN_TRUSTED_RESULTS,
 )
-from utils.time_utils import bot_now, to_bot_tz
 from modules import api_provider
-from modules.discord_poster import post_new_message_to_context
 from modules.admin import owner_only
-from modules.football_memory import (
-    load_memory,
-    check_memory_staleness,
-    get_league_standings,
-)
+from modules.discord_poster import post_new_message_to_context
+from modules.football_memory import load_memory
+from utils.team_aliases import best_name_match, mentioned_names, norm
+from utils.time_utils import bot_now, to_bot_tz
 
 logger = logging.getLogger(__name__)
 
 _HISTORY_MAXLEN = 10
-_MAX_TOOL_ROUNDS = 6
-_MAX_WEB_RESULTS = 5
+_MAX_TOOL_ROUNDS = 5
+_MAX_SEARCHES = 3
+_MAX_WEB_RESULTS = 6
+_MAX_CONTEXT_TEAMS = 3
+_TEMPERATURE = 0.3
+# Competitions whose table is a meaningful season position: the leagues and the UEFA league phases.
+_POSITION_COMPETITIONS = {135, 39, 140, 2, 3, 848}
+
+LEAGUE_ALIASES = {
+    "serie a": 135, "seria a": 135, "italian league": 135, "scudetto": 135,
+    "premier league": 39, "epl": 39, "premier": 39,
+    "la liga": 140, "liga": 140, "laliga": 140,
+    "champions league": 2, "ucl": 2, "champions": 2,
+    "europa league": 3, "uel": 3, "europa": 3,
+    "conference league": 848, "uecl": 848, "conference": 848,
+}
 
 TOOLS = [
     {
         "type": "function",
         "function": {
-            "name": "web_search",
-            "description": (
-                "Search the web for up-to-date football information. "
-                "Use trusted football news domains first, then broad web if needed."
-            ),
+            "name": "get_standings",
+            "description": "Current league table for a competition (Serie A, Premier League, La Liga, Champions League, Europa League, Conference League...). Use for positions, points and 'who is top/bottom'.",
             "parameters": {
                 "type": "object",
-                "properties": {
-                    "query": {"type": "string", "description": "The search query"},
-                    "domain_mode": {
-                        "type": "string",
-                        "enum": ["trusted_first", "trusted_only", "broad_only"],
-                        "description": "Domain strategy for search. Prefer trusted_first.",
-                    },
-                },
-                "required": ["query"],
+                "properties": {"competition": {"type": "string", "description": "Competition name, e.g. 'Serie A'"}},
+                "required": ["competition"],
             },
         },
     },
     {
         "type": "function",
         "function": {
-            "name": "get_current_fixtures",
-            "description": "Get currently relevant tracked football fixtures from the bot lifecycle window.",
+            "name": "get_team_info",
+            "description": "A club's league position, season record and top scorers this season (all competitions), from the bot's data.",
+            "parameters": {
+                "type": "object",
+                "properties": {"team": {"type": "string", "description": "Club name or nickname, e.g. 'Milan', 'Inter'"}},
+                "required": ["team"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_team_matches",
+            "description": "A team's next fixtures or most recent results with scores, in every competition. Use for 'when do X play', 'how did X do', 'last result'.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "team": {"type": "string", "description": "Club or national team name"},
+                    "when": {"type": "string", "enum": ["next", "recent"]},
+                    "count": {"type": "integer", "description": "How many matches (1-5)"},
+                },
+                "required": ["team", "when"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_todays_matches",
+            "description": "Today's tracked matches with kick-off times and live or final scores.",
             "parameters": {"type": "object", "properties": {}},
         },
     },
     {
         "type": "function",
         "function": {
-            "name": "get_next_match",
-            "description": "Find the next scheduled match for any football team.",
+            "name": "web_search",
+            "description": "Search the web. Use for news, injuries, transfers, coaches, player facts and anything the other tools do not cover. One focused query in plain words (no dates, no site: operators); do not repeat similar queries.",
             "parameters": {
                 "type": "object",
-                "properties": {
-                    "team_name": {"type": "string", "description": "Name of the team, e.g. 'AC Milan'"},
-                },
-                "required": ["team_name"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "get_memory",
-            "description": "Retrieve stored facts (standings, team stats, players) from bot memory. Use this FIRST for factual questions.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "entity_type": {
-                        "type": "string",
-                        "enum": ["league", "team"],
-                        "description": "Type of entity to retrieve from memory.",
-                    },
-                    "entity_name": {
-                        "type": "string",
-                        "description": "Name of the league or team, e.g. 'Serie A' or 'AC Milan'.",
-                    },
-                },
-                "required": ["entity_type", "entity_name"],
+                "properties": {"query": {"type": "string", "description": "Search query"}},
+                "required": ["query"],
             },
         },
     },
 ]
+
+RULES = """
+How to answer:
+- Use the bot's data tools first (get_standings, get_team_info, get_team_matches, get_todays_matches). Use web_search only for what they do not cover (news, injuries, transfers, coaches, player details), or when they return nothing.
+- Never state a current fact (score, standing, age, coach, injury, transfer) from your own memory; get it from a tool. Timeless history (e.g. a past final) may come from memory.
+- Search once with a focused query. Only search again, with different words, if the first results were clearly about something else.
+- Do not put dates or years in search queries; the search already includes recent news.
+- Web results may be old. Dated results come from the past month; undated ones can be years old. For anything "current" (injuries, coach, form) trust dated results first, and say so when you only found older information.
+- Answer the question asked, briefly, in the user's language. Do not paste whole tables unless asked.
+- Points belong to one competition. Never add points from different competitions together.
+- Read results the way a fan would: several recent articles quoting someone as a club's coach mean he is the coach. Say you are not sure only when the results really do not say, and never invent facts that are not in them.
+- End with one last line in exactly this form: SOURCES: followed by the ids of the web results you relied on (e.g. SOURCES: S2, S4), or "SOURCES: bot data" if you used only the bot's data, or "SOURCES: none". Write no other source lines.
+""".strip()
+
+
+def _league_id_for(name: str) -> int | None:
+    key = norm(name)
+    if key in LEAGUE_ALIASES:
+        return LEAGUE_ALIASES[key]
+    by_name = {norm(v): k for k, v in LEAGUE_NAME_MAP.items()}
+    if key in by_name:
+        return by_name[key]
+    match = best_name_match(name, list(LEAGUE_NAME_MAP.values()))
+    return next((k for k, v in LEAGUE_NAME_MAP.items() if v == match), None) if match else None
+
+
+def _standings_text(memory: dict, league_id: int, *, top: int | None = None) -> str | None:
+    league = memory.get("leagues", {}).get(str(league_id)) or {}
+    standings = league.get("standings") or []
+    if not standings:
+        return None
+    updated = (league.get("last_updated") or "")[:10]
+    lines = [f"{LEAGUE_NAME_MAP.get(league_id, league.get('name', 'League'))} table (updated {updated or 'unknown'}):"]
+    for row in standings[:top] if top else standings:
+        lines.append(
+            f"{row['position']}. {row['name']} {row['points']} pts "
+            f"(P{row['played']} W{row['won']} D{row['drawn']} L{row['lost']}, GF{row['goals_for']} GA{row['goals_against']})"
+        )
+    return "\n".join(lines)
+
+
+def _memory_team(memory: dict, name: str) -> dict | None:
+    teams = memory.get("teams", {})
+    names = [t.get("name", "") for t in teams.values()]
+    found = best_name_match(name, names)
+    return next((t for t in teams.values() if t.get("name") == found), None) if found else None
+
+
+def _team_text(memory: dict, team: dict) -> str:
+    name = team.get("name", "?")
+    lines = [f"{name} (bot data, updated {(team.get('last_updated') or '')[:10] or 'unknown'}):"]
+    for league_id, league in memory.get("leagues", {}).items():
+        if int(league_id) not in _POSITION_COMPETITIONS:
+            continue  # cup and tournament tables (often from a past edition) are not a "position"
+        row = next((r for r in league.get("standings") or [] if r.get("name") == name), None)
+        if row:
+            lines.append(
+                f"- {LEAGUE_NAME_MAP.get(int(league_id), league.get('name'))}: position {row['position']}, "
+                f"{row['points']} pts after {row['played']} games (W{row['won']} D{row['drawn']} L{row['lost']})"
+            )
+    stats = team.get("stats")
+    if stats:
+        lines.append(
+            f"- Season record, all competitions: W{stats.get('wins', 0)} D{stats.get('draws', 0)} L{stats.get('losses', 0)}, "
+            f"goals {stats.get('goals_for', 0)}-{stats.get('goals_against', 0)}"
+        )
+    coach = team.get("coach")
+    if coach and coach != "Unknown":
+        lines.append(f"- Coach: {coach}")
+    scorers = sorted(team.get("players", {}).items(), key=lambda item: item[1].get("goals", 0), reverse=True)
+    scorers = [(n, p) for n, p in scorers if p.get("goals")][:5]
+    if scorers:
+        lines.append("- Top scorers, all competitions: " + ", ".join(f"{n} {p['goals']}" for n, p in scorers))
+    return "\n".join(lines)
+
+
+def _match_text(match: dict) -> str:
+    teams, goals = match.get("teams", {}), match.get("goals", {})
+    home, away = teams.get("home", {}).get("name", "?"), teams.get("away", {}).get("name", "?")
+    league = LEAGUE_NAME_MAP.get(match.get("league", {}).get("id")) or match.get("league", {}).get("name") or "Football"
+    when = to_bot_tz(match["fixture"]["date"]).strftime("%a %d %b %Y %H:%M") if match.get("fixture", {}).get("date") else "TBD"
+    if goals.get("home") is None:
+        return f"{when} · {home} v {away} · {league}"
+    return f"{when} · {home} {goals['home']}-{goals['away']} {away} · {league}"
+
+
+def _similar(a: str, b: str) -> bool:
+    ta, tb = set(norm(a).split()), set(norm(b).split())
+    return bool(ta and tb) and len(ta & tb) / len(ta | tb) >= 0.75
 
 
 class Ask(commands.Cog):
@@ -112,16 +214,18 @@ class Ask(commands.Cog):
 
     @commands.command(
         name="ask",
-        help="Ask the bot a question. The LLM uses web search and includes sources.",
+        help="Ask the bot a football question. It uses the bot's own data first, then the web, and cites its sources.",
     )
     @commands.cooldown(3, 60, commands.BucketType.user)
     async def ask(self, ctx: commands.Context, *, question: str):
         history = self._history.setdefault(ctx.channel.id, deque(maxlen=_HISTORY_MAXLEN))
         async with ctx.typing():
-            reply = await self._run_llm(question, history)
-        reply = self._suppress_preview_links(reply)
+            answer, sources_line = await self._run_llm(question, history)
         history.append({"role": "user", "content": question})
-        history.append({"role": "assistant", "content": reply})
+        history.append({"role": "assistant", "content": answer})
+        reply = self._suppress_preview_links(answer)
+        if sources_line:
+            reply = f"{reply}\n{sources_line}"
         await post_new_message_to_context(ctx, content=reply)
 
     @commands.command(
@@ -166,158 +270,146 @@ class Ask(commands.Cog):
             return
         raise error
 
-    async def _run_llm(self, question: str, history: deque) -> str:
+    # ── The model loop ────────────────────────────────────────────────────────
+
+    def _system_prompt(self, question: str) -> str:
+        today = bot_now()
+        season = today.year if today.month >= 7 else today.year - 1
+        parts = [
+            LLM_SYSTEM_PROMPT,
+            f"Today is {today:%A %d %B %Y}. The current club season is {season}-{str(season + 1)[-2:]}.",
+            RULES,
+        ]
+        context = self._memory_context(question, load_memory())
+        if context:
+            parts.append("Bot data that may answer the question already:\n" + context)
+        return "\n\n".join(parts)
+
+    def _memory_context(self, question: str, memory: dict) -> str:
+        blocks = []
+        for team_name in mentioned_names(question, [t.get("name", "") for t in memory.get("teams", {}).values()])[:_MAX_CONTEXT_TEAMS]:
+            team = _memory_team(memory, team_name)
+            if team:
+                blocks.append(_team_text(memory, team))
+        question_norm = f" {norm(question)} "
+        league_ids = {lid for alias, lid in LEAGUE_ALIASES.items() if f" {alias} " in question_norm}
+        for league_id in league_ids:
+            table = _standings_text(memory, league_id, top=6)
+            if table:
+                blocks.append(table + "\n(top 6 only; call get_standings for the full table)")
+        return "\n\n".join(blocks)
+
+    async def _post_llm(self, session, messages: list, *, tools: bool) -> dict | str:
+        payload = {"model": LLM_MODEL, "messages": messages, "temperature": _TEMPERATURE}
+        if tools:
+            payload.update(tools=TOOLS, tool_choice="auto")
+        headers = {"Authorization": f"Bearer {LLM_API_KEY}", "Content-Type": "application/json"}
+        async with session.post(
+            f"{LLM_BASE_URL}/chat/completions", json=payload, headers=headers, timeout=aiohttp.ClientTimeout(total=60),
+        ) as resp:
+            if resp.status == 401:
+                return "The LLM API key is invalid. Check LLM_API_KEY in .env."
+            if resp.status == 429:
+                return "I'm being rate limited by the LLM. Try again in a minute."
+            if resp.status != 200:
+                logger.warning("ask: LLM API HTTP %s: %s", resp.status, (await resp.text())[:300])
+                return "The LLM service returned an error. Try again later."
+            return await resp.json()
+
+    async def _run_llm(self, question: str, history: deque) -> tuple[str, str | None]:
+        """Returns (answer text, sources line or None)."""
         if not LLM_API_KEY:
-            return "Warning: LLM_API_KEY is not set. Add it to your .env file."
-
-        # --- Memory Integration ---
-        memory = load_memory()
-        staleness_warning = check_memory_staleness(memory)
-        memory_context = self._format_memory_context(question, memory)
-
-        today = bot_now().strftime("%A, %B %d, %Y")
-        system_content = (
-            f"{LLM_SYSTEM_PROMPT}\n"
-            f"Today's date is {today}.\n"
-            f"{memory_context}\n"
-            "Rules: "
-            "1. Use memory data FIRST if available (prefer memory over web_search for standings, team stats, player stats). "
-            "2. If memory is missing, use web_search or other tools. "
-            "3. Always end factual answers with a 'Sources:' line using 1-3 links/domains from retrieved results. "
-            "4. If memory is stale, warn the user in your answer. "
-            "5. If you see 'FINAL ANSWER FROM MEMORY' in a tool response, STOP immediately and use that data as your final answer. DO NOT CALL ANY MORE TOOLS."
-        )
-
-        # Add staleness warning to system prompt if needed
-        if staleness_warning:
-            system_content += f"\n\n{staleness_warning}"
+            return "LLM_API_KEY is not set. Add it to the .env file.", None
 
         messages = [
-            {"role": "system", "content": system_content},
+            {"role": "system", "content": self._system_prompt(question)},
             *list(history),
             {"role": "user", "content": question},
         ]
-        headers = {
-            "Authorization": f"Bearer {LLM_API_KEY}",
-            "Content-Type": "application/json",
-        }
-
-        collected_sources: list[dict] = []
-
+        run = {"results": {}, "queries": [], "used_bot_data": False}
+        session = self.bot.http_session
         try:
-            session = self.bot.http_session
-            for round_num in range(_MAX_TOOL_ROUNDS):
-                payload = {
-                    "model": LLM_MODEL,
-                    "messages": messages,
-                    "tools": TOOLS,
-                }
-                async with session.post(
-                    f"{LLM_BASE_URL}/chat/completions",
-                    json=payload,
-                    headers=headers,
-                    timeout=aiohttp.ClientTimeout(total=60),
-                ) as resp:
-                    if resp.status == 401:
-                        return "Warning: LLM API key is invalid. Check LLM_API_KEY in your .env."
-                    if resp.status == 429:
-                        return "Warning: LLM rate limit hit. Try again in a moment."
-                    if resp.status != 200:
-                        text = await resp.text()
-                        return f"Warning: LLM API error (HTTP {resp.status}): {text[:200]}"
-                    data = await resp.json()
-
+            for round_num in range(_MAX_TOOL_ROUNDS + 1):
+                last_round = round_num == _MAX_TOOL_ROUNDS
+                data = await self._post_llm(session, messages, tools=not last_round)
+                if isinstance(data, str):
+                    return data, None
                 msg = data["choices"][0]["message"]
                 tool_calls = msg.get("tool_calls") or []
+                if not tool_calls or last_round:
+                    return self._finish(msg.get("content"), run)
 
-                if not tool_calls:
-                    content = msg.get("content", "")
-                    if isinstance(content, list):
-                        content = "\n".join(b["text"] for b in content if b.get("type") == "text")
-                    content = re.sub(r'\s*\{["\w][^{}]*\}\.?', '', (content or "")).strip()
-
-                    if collected_sources:
-                        return self._attach_sources(content, collected_sources)
-                    return content
-
-                messages.append(msg)
+                messages.append({"role": "assistant", "content": msg.get("content") or "", "tool_calls": tool_calls})
                 for tc in tool_calls:
-                    args = tc["function"].get("arguments", "{}")
-                    if isinstance(args, str):
-                        args = json.loads(args)
-                    result = await self._execute_tool(session, tc["function"]["name"], args)
-                    result_content = result.get("content", "")
-                    if "FINAL ANSWER FROM MEMORY:" in result_content:
-                        final_answer = result_content.split("FINAL ANSWER FROM MEMORY:", 1)[1]
-                        final_answer = final_answer.replace("DO NOT CALL ANY MORE TOOLS.", "").strip()
-                        return self._attach_sources(final_answer, result.get("sources", []))
-                    if tc["function"]["name"] == "web_search":
-                        collected_sources.extend(result.get("sources", []))
-                    messages.append({
-                        "role": "tool",
-                        "content": result_content,
-                        "tool_call_id": tc["id"],
-                    })
+                    name = tc["function"]["name"]
+                    try:
+                        args = tc["function"].get("arguments") or "{}"
+                        args = json.loads(args) if isinstance(args, str) else args
+                    except json.JSONDecodeError:
+                        args = {}
+                    content = await self._execute_tool(session, name, args, run)
+                    messages.append({"role": "tool", "name": name, "content": content, "tool_call_id": tc["id"]})
+            return "I couldn't put an answer together. Try rephrasing the question.", None
+        except asyncio.TimeoutError:
+            logger.warning("ask: LLM API timed out")
+            return "The LLM took too long to answer. Try again.", None
+        except Exception:
+            logger.exception("ask: unexpected error")
+            return "Something went wrong while answering. Check the logs.", None
 
-            return "Warning: Too many tool-call rounds. Try rephrasing your question."
-        except aiohttp.ServerTimeoutError:
-            logger.warning("ask: LLM API timed out after 60s")
-            return "Warning: LLM API timed out (>60s). Try again."
-        except Exception as e:
-            logger.warning(f"ask: LLM error: {type(e).__name__}: {e}")
-            return f"Warning: LLM error ({type(e).__name__}): {e or 'check logs'}"
+    # ── Answer and sources ────────────────────────────────────────────────────
 
-    def _attach_sources(self, content: str, sources: list[dict]) -> str:
-        # Don't attach sources for jokes, personal advice, or opinions
-        content_lower = (content or "").strip().lower()
-        
-        # Skip sources for non-factual content
-        skip_patterns = [
-            "scherzi", "scherzo",  # jokes
-            "dai",  # casual "come on"
-            "secondo me", "penso che", "credere",  # opinions
-            "consiglio", "aiuto",  # advice
-        ]
-        
-        if any(pattern in content_lower for pattern in skip_patterns):
-            return content
-        
-        unique = []
-        seen = set()
-        for src in sources:
-            href = src.get("href", "")
-            domain = src.get("domain", "")
-            key = href or domain
-            if not key or key in seen:
+    def _finish(self, content, run: dict) -> tuple[str, str | None]:
+        if isinstance(content, list):
+            content = "\n".join(b.get("text", "") for b in content if b.get("type") == "text")
+        text = (content or "").strip()
+        # Strip tool-call JSON that some models leak into the text.
+        text = re.sub(r'\{\s*"(?:name|arguments|query)"[^{}]*\}', "", text).strip()
+
+        cited: list[str] = []
+        bot_data = False
+        # The SOURCES marker is meant for its own line, but models sometimes append it inline.
+        inline = re.search(r"\s*\**\s*(?:SOURCES?|FONTI|FONTE)\s*:\s*\**(.*)$", text, flags=re.IGNORECASE | re.DOTALL)
+        if inline and len(inline.group(1)) <= 80 and "\n\n" not in inline.group(1):
+            cited += re.findall(r"S\d+", inline.group(1))
+            bot_data = "bot data" in inline.group(1).lower()
+            text = text[: inline.start()].rstrip()
+        kept = []
+        in_source_list = False
+        for line in text.splitlines():
+            stripped = line.strip().strip("*_ ").lower()
+            if stripped.startswith(("sources:", "source:", "fonti:", "fonte:")):
+                cited += re.findall(r"S\d+", line)
+                bot_data = bot_data or "bot data" in line.lower()
+                in_source_list = True
                 continue
-            seen.add(key)
-            unique.append(src)
-            if len(unique) >= 3:
-                break
+            if in_source_list and re.fullmatch(r"\s*(?:[-*•]\s*)?.*(?:https?://|\bS\d+\b).*", line):
+                cited += re.findall(r"\bS\d+\b", line)
+                continue  # an item of a sources list the model wrote itself
+            in_source_list = False
+            kept.append(line)
+        kept = [line for line in kept if not re.fullmatch(r"\s*[.,;:!?]\s*", line)]
+        answer = "\n".join(kept).strip() or "I don't know."
 
-        source_tokens = []
-        for src in unique:
-            href = (src.get("href") or "").strip()
-            domain = src.get("domain") or "source"
-            source_tokens.append(f"{domain}: <{href}>" if href else domain)
-
-        if not source_tokens:
-            return content
-
-        base = content.strip() if content else ""
-        if "Sources:" in base:
-            return base
-        return f"{base}\n\nSources: " + " | ".join(source_tokens)
+        results = run["results"]
+        if len(answer) < 80 and re.search(r"not sure|don't know|non (?:lo )?so|non sono sicuro", answer, re.IGNORECASE):
+            return answer, None  # no answer, so nothing to cite
+        chosen = [results[i] for i in dict.fromkeys(cited) if i in results]
+        if not chosen and not cited and not bot_data and results:
+            # The model searched but forgot to cite: fall back to the first trusted results.
+            chosen = [r for r in results.values() if r["trusted"]][:2]
+        links = [f"[{r['domain']}](<{r['href']}>)" for r in chosen[:3]]
+        if links:
+            return answer, "-# Sources: " + " · ".join(links)
+        if bot_data or (run["used_bot_data"] and not results):
+            return answer, "-# Source: bot data"
+        return answer, None
 
     def _suppress_preview_links(self, text: str) -> str:
-        """
-        Wrap raw http(s) links as <...> so Discord does not generate embeds.
-        Leaves links already wrapped in angle brackets unchanged.
-        """
+        """Wrap raw http(s) links as <...> so Discord does not generate embeds."""
         if not text:
             return text
-
-        pattern = re.compile(r'(?<!<)(https?://[^\s<>]+)')
+        pattern = re.compile(r'(?<![<(])(https?://[^\s<>()]+)')
 
         def repl(match):
             url = match.group(1)
@@ -329,268 +421,123 @@ class Ask(commands.Cog):
 
         return pattern.sub(repl, text)
 
-    def _normalize_search_results(self, results) -> list[dict]:
-        normalized = []
-        for r in results:
-            href = r.get("href") or r.get("url") or ""
-            domain = ""
-            if href:
-                try:
-                    domain = (urlparse(href).netloc or "").lower()
-                    domain = domain[4:] if domain.startswith("www.") else domain
-                except Exception:
-                    domain = ""
-            normalized.append({
+    # ── Tools ─────────────────────────────────────────────────────────────────
+
+    @staticmethod
+    def _trusted(domain: str) -> bool:
+        return any(domain == d or domain.endswith("." + d) for d in TRUSTED_SPORT_DOMAINS)
+
+    def _search(self, query: str) -> list[dict]:
+        """
+        One web search: news from the past month (dated, so the model can judge how
+        fresh a claim is) plus ordinary web results. Only results with a real link are
+        kept; trusted sports sites first, then the newest.
+        """
+        raw: list[tuple[dict, str]] = []
+        with DDGS() as ddgs:
+            try:
+                raw += [(r, (r.get("date") or "")[:10]) for r in ddgs.news(query, max_results=5, timelimit="m")]
+            except Exception as e:
+                logger.debug("ask: news search failed for %r: %s", query, e)
+            try:
+                raw += [(r, "") for r in ddgs.text(query, max_results=_MAX_WEB_RESULTS)]
+            except Exception as e:
+                logger.debug("ask: web search failed for %r: %s", query, e)
+        results, seen = [], set()
+        for r, date in raw:
+            href = (r.get("href") or r.get("url") or "").strip()
+            if not href.startswith(("http://", "https://")) or href in seen:
+                continue
+            seen.add(href)
+            domain = (urlparse(href).netloc or "").lower().removeprefix("www.")
+            results.append({
                 "title": (r.get("title") or "").strip(),
-                "body": (r.get("body") or "").strip(),
+                "body": (r.get("body") or "").strip()[:300],
                 "href": href,
                 "domain": domain,
+                "date": date,
+                "trusted": self._trusted(domain),
             })
-        return normalized
+        results.sort(key=lambda r: r["date"], reverse=True)  # newest news first
+        results.sort(key=lambda r: (not r["trusted"], not r["date"]))  # stable: trusted, then dated
+        return results[:_MAX_WEB_RESULTS + 2]
 
-    def _format_search_payload(self, trusted: list[dict], fallback: list[dict], mode: str) -> str:
-        lines = [f"search_mode={mode}"]
-
-        if trusted:
-            lines.append("trusted_results:")
-            for r in trusted[:_MAX_WEB_RESULTS]:
-                lines.append(f"- {r['title']} | {r['domain']} | {r['href']} | {r['body']}")
-        else:
-            lines.append("trusted_results: none")
-
-        if fallback:
-            lines.append("fallback_results:")
-            for r in fallback[:_MAX_WEB_RESULTS]:
-                lines.append(f"- {r['title']} | {r['domain']} | {r['href']} | {r['body']}")
-
-        return "\n".join(lines)
-
-    def _web_search(self, query: str, domain_mode: str) -> dict:
-        domain_mode = (domain_mode or "trusted_first").strip().lower()
-        if domain_mode not in {"trusted_first", "trusted_only", "broad_only"}:
-            domain_mode = "trusted_first"
-
-        trusted_results: list[dict] = []
-        fallback_results: list[dict] = []
-
-        with DDGS() as ddgs:
-            if domain_mode in {"trusted_first", "trusted_only"} and TRUSTED_SPORT_DOMAINS:
-                trusted_query = f"{query} ({' OR '.join(f'site:{d}' for d in TRUSTED_SPORT_DOMAINS)})"
-                trusted_raw = list(ddgs.text(trusted_query, max_results=_MAX_WEB_RESULTS))
-                trusted_results = self._normalize_search_results(trusted_raw)
-
-            need_fallback = domain_mode == "broad_only" or (
-                domain_mode == "trusted_first" and len(trusted_results) < WEB_SEARCH_MIN_TRUSTED_RESULTS
-            )
-            if need_fallback:
-                fallback_raw = list(ddgs.text(query, max_results=_MAX_WEB_RESULTS))
-                fallback_results = self._normalize_search_results(fallback_raw)
-
-        payload = self._format_search_payload(trusted_results, fallback_results, domain_mode)
-        sources = trusted_results + fallback_results
-        return {"content": payload if sources else "No results found.", "sources": sources}
-
-    async def _execute_tool(self, session: aiohttp.ClientSession, name: str, args: dict) -> dict:
-        if name == "web_search":
+    async def _web_search(self, query: str, run: dict) -> str:
+        if not query.strip():
+            return "No query given."
+        for earlier, ids in run["queries"]:
+            had_trusted = any(run["results"][i]["trusted"] for i in ids)
+            if _similar(query, earlier) and had_trusted:
+                return (f"You already searched for '{earlier}'. Its results were {', '.join(ids) or 'empty'}. "
+                        "Answer from those results instead of searching again.")
+        if len(run["queries"]) >= _MAX_SEARCHES:
+            return "Search limit reached. Answer now with what you have, or say you are not sure."
+        try:
+            results = await asyncio.to_thread(self._search, query)
+        except Exception as e:
+            logger.warning("ask: web search failed for %r: %s", query, e)
             try:
-                query = args.get("query", "")
-                domain_mode = args.get("domain_mode", "trusted_first")
-                if not query.strip():
-                    return {"content": "No query provided for web search.", "sources": []}
-                return await asyncio.to_thread(self._web_search, query, domain_mode)
-            except Exception as e:
-                return {"content": f"Search failed: {e}", "sources": []}
+                results = await asyncio.to_thread(self._search, query)
+            except Exception:
+                results = []
+        ids = []
+        lines = [f"Web results for '{query}':"]
+        for r in results:
+            rid = f"S{len(run['results']) + 1}"
+            run["results"][rid] = r
+            ids.append(rid)
+            details = ", ".join(part for part in (r["domain"], r.get("date"), "trusted" if r["trusted"] else "") if part)
+            lines.append(f"[{rid}] {r['title']} ({details}): {r['body']}")
+        run["queries"].append((query, ids))
+        return "\n".join(lines) if ids else "No results found."
 
-        if name == "get_current_fixtures":
-            try:
+    async def _execute_tool(self, session: aiohttp.ClientSession, name: str, args: dict, run: dict) -> str:
+        try:
+            if name == "web_search":
+                return await self._web_search(str(args.get("query", "")), run)
+
+            run["used_bot_data"] = True
+            if name == "get_standings":
+                competition = str(args.get("competition", ""))
+                league_id = _league_id_for(competition)
+                if league_id is None:
+                    return f"Unknown competition '{competition}'. Known: {', '.join(sorted(set(LEAGUE_NAME_MAP.values())))}."
+                return _standings_text(load_memory(), league_id) or f"No table stored for {LEAGUE_NAME_MAP.get(league_id)}."
+
+            if name == "get_team_info":
+                memory = load_memory()
+                team = _memory_team(memory, str(args.get("team", "")))
+                if not team:
+                    return f"No stored data for '{args.get('team')}'. Try get_team_matches or web_search."
+                return _team_text(memory, team)
+
+            if name == "get_team_matches":
+                upcoming = args.get("when", "next") != "recent"
+                count = max(1, min(5, int(args.get("count") or 3)))
+                found = await api_provider.fetch_team_matches(session, str(args.get("team", "")), upcoming=upcoming, limit=count)
+                if found is None:
+                    return f"Could not find the team '{args.get('team')}' or reach the fixtures service."
+                team_name, matches = found
+                label = "Next fixtures" if upcoming else "Most recent results (newest first)"
+                if not matches:
+                    return f"{team_name}: no {'upcoming fixtures' if upcoming else 'recent results'} found."
+                return f"{label} for {team_name}:\n" + "\n".join(_match_text(m) for m in matches)
+
+            if name == "get_todays_matches":
                 matches = await api_provider.fetch_day(session)
                 if not matches:
-                    return {"content": "No currently relevant fixtures found.", "sources": []}
+                    return "No tracked matches today."
                 lines = []
-                for m in matches[:15]:
-                    home = m["teams"]["home"]["name"]
-                    away = m["teams"]["away"]["name"]
-                    status = m["fixture"]["status"]["short"]
-                    gh = m["goals"]["home"]
-                    ga = m["goals"]["away"]
-                    league = LEAGUE_NAME_MAP.get(m["league"]["id"], "Unknown")
-                    score = f"{gh}-{ga}" if gh is not None else "vs"
-                    lines.append(f"{home} {score} {away} [{status}] ({league})")
-                return {"content": "\n".join(lines), "sources": []}
-            except Exception as e:
-                return {"content": f"Fixture fetch failed: {e}", "sources": []}
-
-        if name == "get_next_match":
-            try:
-                team = args.get("team_name", "")
-                fixture = await api_provider.fetch_next_match_for_team(session, team)
-                if not fixture:
-                    return {"content": f"Could not find team: {team}", "sources": []}
-                home = fixture["teams"]["home"]["name"]
-                away = fixture["teams"]["away"]["name"]
-                date_utc = fixture["fixture"]["date"]
-                date_local = to_bot_tz(date_utc).strftime("%A, %B %d, %Y at %H:%M (Bot Time)")
-                league = LEAGUE_NAME_MAP.get(fixture["league"]["id"], "Unknown")
-                return {"content": f"{home} vs {away} - {date_local} ({league})", "sources": []}
-            except Exception as e:
-                return {"content": f"Next match fetch failed: {e}", "sources": []}
-
-        if name == "get_memory":
-            try:
-                entity_type = args.get("entity_type", "")
-                entity_name = args.get("entity_name", "")
-                if not entity_type or not entity_name:
-                    return {"content": "Missing entity_type or entity_name for get_memory.", "sources": []}
-
-                if entity_type == "league":
-                    # Find league by name
-                    for league_id, league_name in LEAGUE_NAME_MAP.items():
-                        if league_name.lower() == entity_name.lower():
-                            standings = get_league_standings(league_id)
-                            if standings:
-                                lines = [f"{league_name} Standings:"]
-                                for team in standings:
-                                    lines.append(
-                                        f"  {team['position']}. {team['name']} - {team['points']}pts "
-                                        f"(P{team['played']} W{team['won']} D{team['drawn']} L{team['lost']}) "
-                                        f"GF{team['goals_for']} GA{team['goals_against']}"
-                                    )
-                                return {
-                                    "content": f"FINAL ANSWER FROM MEMORY:\n" + "\n".join(lines) + "\n\nDO NOT CALL ANY MORE TOOLS.",
-                                    "sources": [{"href": "", "domain": "Bot Memory"}],
-                                }
-                            else:
-                                return {
-                                    "content": f"No standings found in memory for {entity_name}.",
-                                    "sources": [],
-                                }
-
-                elif entity_type == "team":
-                    # Find team by name (case-insensitive)
-                    memory = load_memory()
-                    for team_id, team_data in memory.get("teams", {}).items():
-                        if team_data.get("name", "").lower() == entity_name.lower():
-                            lines = [f"{team_data['name']} Info:"]
-                            lines.append(f"  Coach: {team_data.get('coach', 'Unknown')}")
-                            if "stats" in team_data:
-                                stats = team_data["stats"]
-                                lines.append(
-                                    f"  Stats: W{stats.get('wins', 0)} D{stats.get('draws', 0)} "
-                                    f"L{stats.get('losses', 0)} GF{stats.get('goals_for', 0)} "
-                                    f"GA{stats.get('goals_against', 0)}"
-                                )
-                            # Top 3 scorers
-                            players = team_data.get("players", {})
-                            if players:
-                                sorted_players = sorted(
-                                    players.items(),
-                                    key=lambda x: x[1].get("goals", 0),
-                                    reverse=True,
-                                )[:3]
-                                if sorted_players:
-                                    lines.append("  Top Scorers:")
-                                    for pname, pdata in sorted_players:
-                                        lines.append(
-                                            f"    - {pname}: {pdata.get('goals', 0)} goals, "
-                                            f"{pdata.get('assists', 0)} assists, "
-                                            f"{pdata.get('yellow_cards', 0)} yellow cards, "
-                                            f"{pdata.get('red_cards', 0)} red cards"
-                                        )
-                            return {
-                                "content": f"FINAL ANSWER FROM MEMORY:\n" + "\n".join(lines) + "\n\nDO NOT CALL ANY MORE TOOLS.",
-                                "sources": [{"href": "", "domain": "Bot Memory"}],
-                            }
-                    return {
-                        "content": f"No team found in memory for {entity_name}.",
-                        "sources": [],
-                    }
-
-            except Exception as e:
-                logger.error(f"get_memory tool failed: {e}")
-                return {"content": f"Memory lookup failed: {e}", "sources": []}
-
-        return {"content": f"Unknown tool: {name}", "sources": []}
-
-    def _format_memory_context(self, question: str, memory: dict) -> str:
-        """
-        Extract relevant entities from the question and format memory context for LLM.
-        Returns a string to inject into the system prompt.
-        """
-        lines = ["Memory Context (use this FIRST for facts):"]
-
-        # Extract entities from question
-        question_lower = question.lower()
-        entities = {"leagues": [], "teams": []}
-
-        # Check for league names
-        for league_id, league_name in LEAGUE_NAME_MAP.items():
-            if league_name.lower() in question_lower:
-                entities["leagues"].append(league_name)
-
-        # Check for team names (simple list of common teams)
-        common_teams = [
-            "AC Milan", "Inter", "Juventus", "Roma", "Lazio", "Napoli",
-            "Atalanta", "Fiorentina", "Bologna", "Torino", "Sassuolo",
-            "Monza", "Lecce", "Salernitana", "Empoli", "Udinese",
-            "Arsenal", "Chelsea", "Liverpool", "Man City", "Man United",
-            "Tottenham", "Aston Villa", "Newcastle", "Brighton", "West Ham",
-            "Real Madrid", "Barcelona", "Atletico Madrid", "Real Sociedad", "Villarreal",
-            "Bayern Munich", "Dortmund", "Leverkusen", "RB Leipzig", "Union Berlin",
-            "PSG", "Lyon", "Marseille", "Lille", "Monaco",
-        ]
-        for team in common_teams:
-            if team.lower() in question_lower:
-                entities["teams"].append(team)
-
-        # Add league standings if requested
-        for league_name in entities["leagues"]:
-            for league_id, lname in LEAGUE_NAME_MAP.items():
-                if lname == league_name:
-                    standings = get_league_standings(league_id)
-                    if standings:
-                        lines.append(f"\n{league_name} Standings (from memory):")
-                        for team in standings[:5]:  # Top 5
-                            lines.append(
-                                f"  {team['position']}. {team['name']} - {team['points']}pts "
-                                f"(P{team['played']} W{team['won']} D{team['drawn']} L{team['lost']})"
-                            )
-                        break
-
-        # Add team info if requested
-        for team_name in entities["teams"]:
-            team_info = None
-            for team_id, team_data in memory.get("teams", {}).items():
-                if team_data.get("name", "").lower() == team_name.lower():
-                    team_info = team_data
-                    break
-
-            if team_info:
-                lines.append(f"\n{team_name} Info (from memory):")
-                lines.append(f"  Coach: {team_info.get('coach', 'Unknown')}")
-                if "stats" in team_info:
-                    stats = team_info["stats"]
-                    lines.append(
-                        f"  Stats: W{stats.get('wins', 0)} D{stats.get('draws', 0)} "
-                        f"L{stats.get('losses', 0)} GF{stats.get('goals_for', 0)} "
-                        f"GA{stats.get('goals_against', 0)}"
-                    )
-                # Top 3 scorers
-                players = team_info.get("players", {})
-                if players:
-                    sorted_players = sorted(
-                        players.items(),
-                        key=lambda x: x[1].get("goals", 0),
-                        reverse=True,
-                    )[:3]
-                    if sorted_players:
-                        lines.append("  Top Scorers:")
-                        for pname, pdata in sorted_players:
-                            lines.append(
-                                f"    - {pname}: {pdata.get('goals', 0)} goals, "
-                                f"{pdata.get('assists', 0)} assists"
-                            )
-
-        return "\n".join(lines) if len(lines) > 1 else ""
+                for m in matches[:20]:
+                    status = m["fixture"]["status"]
+                    state = status.get("short")
+                    elapsed = f" {status.get('elapsed')}'" if state in ("1H", "2H", "ET") and status.get("elapsed") else ""
+                    lines.append(f"{_match_text(m)} [{state}{elapsed}]")
+                return "Today's tracked matches:\n" + "\n".join(lines)
+        except Exception as e:
+            logger.warning("ask: tool %s failed: %s", name, e)
+            return f"The {name} tool failed. Try another way or say you are not sure."
+        return f"Unknown tool: {name}"
 
 
 async def setup(bot: commands.Bot):

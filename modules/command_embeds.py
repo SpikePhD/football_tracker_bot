@@ -30,8 +30,8 @@ def _team_color(team: dict) -> int | None:
 
 
 def _league_name(match: dict) -> str:
-    league_id = match.get("league", {}).get("id")
-    return LEAGUE_NAME_MAP.get(league_id, f"League {league_id}")
+    league = match.get("league", {})
+    return LEAGUE_NAME_MAP.get(league.get("id")) or league.get("name") or "Football"
 
 
 def _fixture_line(match: dict) -> str:
@@ -80,13 +80,17 @@ def upcoming_embeds(fixtures: list[dict]) -> list[discord.Embed]:
 
 def next_match_embed(match: dict, query: str) -> discord.Embed:
     home, away = _team(match, "home"), _team(match, "away")
+    focus_id = match.get("query_team_id")
     query_lower = query.lower()
-    if query_lower in (home.get("name") or "").lower():
+    if (focus_id and str(home.get("id")) == str(focus_id)) or (not focus_id and query_lower in (home.get("name") or "").lower()):
         focus, venue = home, "Home"
-    elif query_lower in (away.get("name") or "").lower():
+    elif (focus_id and str(away.get("id")) == str(focus_id)) or (not focus_id and query_lower in (away.get("name") or "").lower()):
         focus, venue = away, f"Away at {home.get('name', '?')}"
     else:
         focus, venue = None, None
+    stadium = match.get("fixture", {}).get("venue")
+    if stadium:
+        venue = f"{venue} · {stadium}" if venue else stadium
 
     league_id = match.get("league", {}).get("id")
     embed = discord.Embed(

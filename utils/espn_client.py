@@ -7,6 +7,7 @@ import asyncio
 import logging
 import aiohttp
 import re
+import time
 from math import ceil
 
 logger = logging.getLogger(__name__)
@@ -263,38 +264,46 @@ def _normalize_event(espn_event: dict, league_id: int) -> dict | None:
 
 # ── Team search ───────────────────────────────────────────────────────────────
 
+_TEAM_SEARCH_TTL_SEC = 6 * 3600
+_TEAM_SCHEDULE_TTL_SEC = 600
+_team_search_cache: dict[str, tuple[float, tuple | None]] = {}
+_team_schedule_cache: dict[tuple, tuple[float, list | None]] = {}
+
+
+async def _get_json(session: aiohttp.ClientSession, url: str, params: dict | None = None) -> dict | None:
+    try:
+        async with session.get(url, params=params, timeout=ESPN_TIMEOUT) as resp:
+            if resp.status != 200:
+                logger.warning("espn_client: HTTP %s for %s", resp.status, url)
+                return None
+            return await resp.json(content_type=None)
+    except Exception as e:
+        logger.warning("espn_client: request failed for %s: %s", url, e)
+        return None
+
+
 async def search_team_espn(
     session: aiohttp.ClientSession,
     team_name: str,
     tracked_slugs: set,
 ) -> tuple | None:
     """
-    Search ESPN for a soccer team by name.
-    Returns (espn_team_id: str, primary_league_slug: str) for the first result
-    whose defaultLeagueSlug is in tracked_slugs, or None if not found.
+    Search ESPN for a soccer team by name (fan nicknames included).
+    Returns (espn_team_id, default_league_slug, display_name) for the best match,
+    or None. Any team ESPN knows is accepted; between equally good matches a team
+    from a tracked league wins. Results are cached, so repeat lookups cost nothing.
     """
-    aliases = {
-        "inter": "internazionale",
-        "milan": "ac milan",
-    }
-    query_candidates = [team_name]
-    alias = aliases.get(team_name.strip().lower())
-    if alias:
-        query_candidates = [alias, team_name]
+    from utils.team_aliases import expand, norm
 
-    def _norm(text: str) -> str:
-        return re.sub(r"\s+", " ", (text or "").strip().lower())
+    cache_key = norm(team_name)
+    cached = _team_search_cache.get(cache_key)
+    if cached and time.monotonic() - cached[0] < _TEAM_SEARCH_TTL_SEC:
+        return cached[1]
 
     def _score_item(item: dict, query: str) -> int:
-        q = _norm(query)
-        fields = [
-            item.get("displayName", ""),
-            item.get("name", ""),
-            item.get("description", ""),
-            item.get("shortName", ""),
-            item.get("abbreviation", ""),
-        ]
-        names = [_norm(f) for f in fields if f]
+        q = norm(query)
+        fields = [item.get(k, "") for k in ("displayName", "name", "description", "shortName", "abbreviation")]
+        names = [norm(f) for f in fields if f]
         if not names:
             return 0
         if any(n == q for n in names):
@@ -305,106 +314,90 @@ async def search_team_espn(
             return 50
         return 0
 
-    for query in query_candidates:
-        params = {"query": query, "sport": "soccer", "limit": 5}
-        try:
-            async with session.get(ESPN_SEARCH_BASE, params=params, timeout=ESPN_TIMEOUT) as resp:
-                if resp.status != 200:
-                    logger.warning(f"espn_client: search HTTP {resp.status} for '{query}'")
-                    continue
-                data = await resp.json(content_type=None)
-        except Exception as e:
-            logger.warning(f"espn_client: search failed for '{query}': {e}")
-            continue
-
-        best_item = None
-        best_score = -1
-        for item in data.get("items", []):
-            slug = item.get("defaultLeagueSlug", "")
-            if slug not in tracked_slugs:
+    found = None
+    for query in expand(team_name):
+        data = await _get_json(session, ESPN_SEARCH_BASE, {"query": query, "sport": "soccer", "limit": 8})
+        if data is None:
+            return None  # do not cache a failed request
+        best, best_rank = None, (0, 0)
+        for position, item in enumerate(data.get("items", [])):
+            if item.get("type") not in (None, "team") or not item.get("id"):
                 continue
             score = _score_item(item, query)
-            if score > best_score:
-                best_score = score
-                best_item = item
-        if best_item is not None:
-            return str(best_item["id"]), best_item.get("defaultLeagueSlug", "")
-
-    return None
+            if score == 0:
+                continue
+            rank = (score + (5 if item.get("defaultLeagueSlug") in tracked_slugs else 0), -position)
+            if best is None or rank > best_rank:
+                best, best_rank = item, rank
+        if best is not None:
+            found = (str(best["id"]), best.get("defaultLeagueSlug", ""), best.get("displayName") or best.get("name") or query)
+            break
+    _team_search_cache[cache_key] = (time.monotonic(), found)
+    return found
 
 
 # ── Team schedule ─────────────────────────────────────────────────────────────
 
-async def fetch_next_team_fixture_espn(
+def _normalize_schedule_event(event: dict, slug_to_league: dict) -> dict | None:
+    """Team-schedule events differ slightly from scoreboard events; adapt, then normalize."""
+    competitions = event.get("competitions") or []
+    if not competitions:
+        return None
+    competition = dict(competitions[0])
+    competitors = []
+    for competitor in competition.get("competitors", []):
+        competitor = dict(competitor)
+        team = dict(competitor.get("team") or {})
+        if not team.get("logo") and team.get("logos"):
+            team["logo"] = team["logos"][0].get("href")
+        competitor["team"] = team
+        score = competitor.get("score")
+        if isinstance(score, dict):
+            competitor["score"] = score.get("displayValue") or score.get("value")
+        competitors.append(competitor)
+    competition["competitors"] = competitors
+    adapted = dict(event, competitions=[competition], status=event.get("status") or competition.get("status") or {})
+    league = event.get("league") or {}
+    match = _normalize_event(adapted, slug_to_league.get(league.get("slug"), 0))
+    if match is None:
+        return None
+    match["league"].update(name=league.get("abbreviation") or league.get("name"), slug=league.get("slug"))
+    match["fixture"]["status"]["state"] = (adapted["status"].get("type") or {}).get("state", "pre")
+    venue = (competition.get("venue") or {}).get("fullName")
+    if venue:
+        match["fixture"]["venue"] = venue
+    return match
+
+
+async def fetch_team_schedule_espn(
     session: aiohttp.ClientSession,
     espn_team_id: int | str,
-    slugs: list[str],
-) -> dict | None:
+    *,
+    fixtures: bool,
+    slug: str = "all",
+) -> list[dict] | None:
     """
-    Find the next upcoming fixture for a team by scanning scoreboards for the
-    next 14 days across all provided league slugs.
-
-    The team schedule endpoint only returns past matches, so we scan the
-    scoreboard by date instead and filter for events involving espn_team_id.
-    Returns a normalised match dict or None.
+    A team's matches in every competition with ONE request: upcoming fixtures
+    (fixtures=True) or played matches (fixtures=False), sorted by date.
+    Returns None when ESPN could not be reached. Cached for a few minutes.
     """
-    from datetime import datetime, timedelta, timezone
-    from utils.time_utils import bot_now
-    now = bot_now().astimezone(timezone.utc)
-    team_id_str = str(espn_team_id)
-
-    # Build reverse slug→league_id map
-    slug_to_league: dict = {}
+    key = (str(espn_team_id), fixtures, slug)
+    cached = _team_schedule_cache.get(key)
+    if cached and time.monotonic() - cached[0] < _TEAM_SCHEDULE_TTL_SEC:
+        return cached[1]
+    params = {"fixture": "true"} if fixtures else None
+    data = await _get_json(session, f"{ESPN_BASE}/{slug}/teams/{espn_team_id}/schedule", params)
+    if data is None:
+        return None
     try:
         from config import LEAGUE_SLUG_MAP
         slug_to_league = {v: k for k, v in LEAGUE_SLUG_MAP.items()}
     except ImportError:
-        pass
-
-    # Dates to scan: today through +13 days
-    dates = [(now + timedelta(days=d)).strftime("%Y%m%d") for d in range(14)]
-
-    async def _fetch(slug: str, date_str: str) -> tuple:
-        return slug, await fetch_scoreboard(session, slug, date_str)
-
-    tasks = [_fetch(slug, d) for slug in slugs for d in dates]
-    results = await asyncio.gather(*tasks, return_exceptions=True)
-
-    upcoming: list[tuple] = []  # (datetime, event_dict, league_id)
-
-    for result in results:
-        if isinstance(result, Exception):
-            continue
-        slug, events = result
-        league_id = slug_to_league.get(slug, 0)
-        for event in events:
-            # Filter: must involve our team
-            competitions = event.get("competitions", [])
-            if not competitions:
-                continue
-            competitors = competitions[0].get("competitors", [])
-            team_ids = {c.get("team", {}).get("id") for c in competitors}
-            if team_id_str not in team_ids:
-                continue
-
-            # Must be a future pre-match
-            date_str_event = event.get("date", "")
-            if not date_str_event:
-                continue
-            try:
-                event_dt = datetime.fromisoformat(date_str_event.replace("Z", "+00:00"))
-            except ValueError:
-                continue
-            status_state = event.get("status", {}).get("type", {}).get("state", "pre")
-            if event_dt > now and status_state == "pre":
-                upcoming.append((event_dt, event, league_id))
-
-    if not upcoming:
-        return None
-
-    upcoming.sort(key=lambda x: x[0])
-    event_dt, event, league_id = upcoming[0]
-    return _normalize_event(event, league_id)
+        slug_to_league = {}
+    matches = [m for m in (_normalize_schedule_event(e, slug_to_league) for e in data.get("events", [])) if m]
+    matches.sort(key=lambda m: m["fixture"].get("date") or "")
+    _team_schedule_cache[key] = (time.monotonic(), matches)
+    return matches
 
 
 # ── Standings ─────────────────────────────────────────────────────────────────

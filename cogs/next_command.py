@@ -25,8 +25,8 @@ class NextCommand(commands.Cog):
             await post_new_message_to_context(
                 ctx,
                 content=(
-                    f'Could not find a tracked upcoming match for "{team_name}". '
-                    'Check the spelling or try a more specific name (e.g. "Manchester United", "Juventus").'
+                    f'Could not find an upcoming match for "{team_name}". '
+                    'Check the spelling or try the full club name (e.g. "Manchester United", "Juventus").'
                 )
             )
             return
@@ -49,11 +49,11 @@ class NextCommand(commands.Cog):
         match_dt = to_bot_tz(date_str)
         home_name = teams.get("home", {}).get("name", "?")
         away_name = teams.get("away", {}).get("name", "?")
-        competition = LEAGUE_NAME_MAP.get(league_id, f"League {league_id}")
+        competition = LEAGUE_NAME_MAP.get(league_id) or match.get("league", {}).get("name") or "Football"
 
-        query_lower = team_name.lower()
-        is_home = query_lower in home_name.lower()
-        is_away = query_lower in away_name.lower()
+        focus_id = str(match.get("query_team_id") or "")
+        is_home = bool(focus_id) and str(teams.get("home", {}).get("id")) == focus_id
+        is_away = bool(focus_id) and str(teams.get("away", {}).get("id")) == focus_id
 
         if is_home or is_away:
             team_display = home_name if is_home else away_name

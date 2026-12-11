@@ -972,17 +972,45 @@ async def fetch_fixture(session: aiohttp.ClientSession, fixture_id) -> dict | No
         return None
     return await api_client.fetch_fixture_by_id(session, fixture_id)
 
-async def fetch_next_match_for_team(session: aiohttp.ClientSession, team_name: str) -> dict | None:
+async def find_team(session: aiohttp.ClientSession, team_name: str) -> tuple | None:
+    """(espn_team_id, default_league_slug, display_name) for a fan-typed team name, or None."""
+    return await espn_client.search_team_espn(session, team_name, _TRACKED_SLUGS)
+
+
+async def fetch_team_matches(
+    session: aiohttp.ClientSession, team_name: str, *, upcoming: bool, limit: int = 5,
+) -> tuple[str, list[dict]] | None:
     """
-    Find a team's next fixture using ESPN search and competition-aware slugs.
-    Returns a normalized match dict or None when team/match is not found.
+    A team's next (upcoming=True) or most recent (upcoming=False) matches, in every
+    competition, using one ESPN request. Returns (team display name, matches) with the
+    nearest match first, or None when the team is unknown or ESPN is unreachable.
     """
-    result = await espn_client.search_team_espn(session, team_name, _TRACKED_SLUGS)
-    if not result:
+    team = await find_team(session, team_name)
+    if not team:
         return None
-    espn_team_id, primary_slug = result
-    slugs = build_league_slugs(primary_slug)
-    return await espn_client.fetch_next_team_fixture_espn(session, espn_team_id, slugs)
+    team_id, primary_slug, display_name = team
+    matches = await espn_client.fetch_team_schedule_espn(session, team_id, fixtures=upcoming)
+    if matches is None and primary_slug:
+        matches = await espn_client.fetch_team_schedule_espn(session, team_id, fixtures=upcoming, slug=primary_slug)
+    if matches is None:
+        return None
+    now_iso = utc_now().strftime("%Y-%m-%dT%H:%M")
+    if upcoming:
+        chosen = [
+            m for m in matches
+            if m["fixture"]["status"].get("state") == "pre" and (m["fixture"].get("date") or "") > now_iso
+        ]
+    else:
+        chosen = [m for m in matches if m["fixture"]["status"].get("state") == "post"][::-1]
+    for match in chosen:
+        match["query_team_id"] = team_id
+    return display_name, chosen[:limit]
+
+
+async def fetch_next_match_for_team(session: aiohttp.ClientSession, team_name: str) -> dict | None:
+    """A team's next fixture in any competition, or None when the team or fixture is not found."""
+    result = await fetch_team_matches(session, team_name, upcoming=True, limit=1)
+    return result[1][0] if result and result[1] else None
 
 
 def _reset_enrich_state_for_today() -> None:

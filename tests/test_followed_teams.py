@@ -388,11 +388,17 @@ class FollowedTeamBehaviorTests(unittest.TestCase):
 
     def test_explicit_next_team_lookup_is_independent_of_full_coverage(self):
         p = self.provider
+        upcoming = self.match()
+        upcoming["fixture"]["date"] = "2026-05-03T15:00Z"
+        upcoming["fixture"]["status"]["state"] = "pre"
         with patch.object(p, "TRACKED_LEAGUE_IDS", []), patch.object(p, "FOLLOWED_TEAMS", []), \
-             patch.object(p.espn_client, "search_team_espn", AsyncMock(return_value=("359", "eng.1"))), \
-             patch.object(p.espn_client, "fetch_next_team_fixture_espn", AsyncMock(return_value=self.match())) as fetch:
-            self.assertIsNotNone(asyncio.run(p.fetch_next_match_for_team(None, "Arsenal")))
-            self.assertIn("eng.fa", fetch.await_args.args[2])
+             patch.object(p.espn_client, "search_team_espn", AsyncMock(return_value=("359", "eng.1", "Arsenal"))), \
+             patch.object(p, "utc_now", return_value=datetime(2026, 5, 1, tzinfo=timezone.utc)), \
+             patch.object(p.espn_client, "fetch_team_schedule_espn", AsyncMock(return_value=[upcoming])) as fetch:
+            found = asyncio.run(p.fetch_next_match_for_team(None, "Arsenal"))
+            self.assertEqual(found["query_team_id"], "359")
+            self.assertEqual(fetch.await_args.args[1], "359")
+            self.assertEqual(fetch.await_count, 1)  # one schedule request, every competition
 
 
 if __name__ == "__main__":

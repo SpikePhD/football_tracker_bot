@@ -197,6 +197,10 @@ Tests never touch the live bot's files: every test module starts with `import te
 
 If tests fail because local dependencies are missing, run them through the project virtualenv.
 
+When changing `!ask` (prompt, tools, search or sources), compare answers before and after with `.venv/bin/python scripts/ask_eval.py`. It runs a fixed set of questions through the real LLM, web search and ESPN, and prints every tool call, answer and source line; pass questions as arguments to try your own. It reads bot memory but never writes it.
+
+ESPN blocks a client that sends bursts of requests (every endpoint then answers HTTP 403 for about ten minutes, which also stops live tracking). Look up a team's matches with `espn_client.fetch_team_schedule_espn` (one request, every competition, cached) rather than scanning scoreboards day by day.
+
 ## Deferred Agent-Light Refactors
 
 Future medium-risk cleanup can split `cogs/ask.py` and `modules/api_provider.py` into smaller focused files. Do that only as a deliberate refactor with full regression coverage; this repo currently keeps those behavior-heavy modules intact.
