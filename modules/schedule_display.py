@@ -19,7 +19,7 @@ from collections import defaultdict
 import discord
 
 from config import CHANNEL_ID, LEAGUE_NAME_MAP
-from modules import api_provider, match_lifecycle, storage
+from modules import api_provider, match_lifecycle, storage, tennis_display
 from modules.discord_poster import chunk_embeds, upsert_embed_message
 from modules.live_display import COMPETITION_COLORS, DEFAULT_COLOR, NAME_WIDTH
 from utils.time_utils import bot_now, to_bot_tz
@@ -28,7 +28,6 @@ logger = logging.getLogger(__name__)
 
 STATE_FILE = "schedule_message.json"
 SPOTLIGHT_COLOR = 0xF1C40F
-TENNIS_COLOR = 0x2ECC71
 DESCRIPTION_LIMIT = 4000
 
 _ANSI_SPOTLIGHT = "\u001b[1;33m"
@@ -142,14 +141,7 @@ def _competition_embed(league_id, matches: list[dict]) -> discord.Embed:
     return embed
 
 
-def _tennis_embed(tennis_lines: list[str]) -> discord.Embed | None:
-    if not tennis_lines:
-        return None
-    lines = [line[2:] if line.startswith("- ") else line for line in tennis_lines]
-    return discord.Embed(title="🎾 Tennis", description="\n".join(lines)[:DESCRIPTION_LIMIT], color=TENNIS_COLOR)
-
-
-def build_schedule_embeds(football_fixtures: list[dict], tennis_lines: list[str]) -> list[discord.Embed]:
+def build_schedule_embeds(football_fixtures: list[dict], tennis_matches: list[dict]) -> list[discord.Embed]:
     embeds = []
     spotlight = _spotlight_embed(football_fixtures)
     if spotlight:
@@ -159,7 +151,7 @@ def build_schedule_embeds(football_fixtures: list[dict], tennis_lines: list[str]
         by_league[match.get("league", {}).get("id", 0)].append(match)
     for league_id in sorted(by_league, key=lambda lid: min(m.get("fixture", {}).get("date") or "" for m in by_league[lid])):
         embeds.append(_competition_embed(league_id, by_league[league_id]))
-    tennis = _tennis_embed(tennis_lines)
+    tennis = tennis_display.schedule_embed(tennis_matches)
     if tennis:
         embeds.append(tennis)
     if not embeds:
@@ -181,7 +173,7 @@ def header_text(greeting: str, football_fixtures: list[dict] | None = None) -> s
     return header
 
 
-async def post_schedule(bot, greeting: str, football_fixtures: list[dict], tennis_lines: list[str], *, refresh: bool) -> bool:
+async def post_schedule(bot, greeting: str, football_fixtures: list[dict], tennis_matches: list[dict], *, refresh: bool) -> bool:
     """
     Post the day's schedule. With refresh=True (bot restart) today's existing
     schedule message is edited instead of posting a new one. Returns True on success.
@@ -190,7 +182,7 @@ async def post_schedule(bot, greeting: str, football_fixtures: list[dict], tenni
     state = storage.load(STATE_FILE, {})
     existing = state.get("message_ids") if refresh and state.get("date") == today else None
     content = state.get("content") if existing else header_text(greeting, football_fixtures)
-    chunks = chunk_embeds(build_schedule_embeds(football_fixtures, tennis_lines))
+    chunks = chunk_embeds(build_schedule_embeds(football_fixtures, tennis_matches))
 
     message_ids = []
     for index, chunk in enumerate(chunks):

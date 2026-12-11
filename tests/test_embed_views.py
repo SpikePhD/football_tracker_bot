@@ -45,16 +45,27 @@ class TennisCardTests(unittest.TestCase):
         card = tennis_display.tennis_card(tennis())
         self.assertEqual(card.title, "Jannik Sinner v Carlos Alcaraz")
         self.assertEqual(card.author.name, "🎾 ATP · Roland Garros · Final")
-        self.assertIn("  Jannik Sinner        6   6⁵  3", card.description)
-        self.assertIn("  Carlos Alcaraz       4   7⁷  2", card.description)
-        self.assertIn("**🟢 LIVE** · 3rd Set", card.description)
+        # Tracked player in yellow; each finished set's winning games bright; the set in play stays plain.
+        self.assertIn("  \u001b[1;33mJannik Sinner\u001b[0m   \u001b[1;37m6\u001b[0m  6⁵ 3", card.description)
+        self.assertIn("  Carlos Alcaraz  4  \u001b[1;37m7⁷\u001b[0m 2", card.description)
+        self.assertTrue(card.description.startswith("🟢 **Live** · 3rd Set\n```ansi\n"))
         self.assertEqual(card.color.value, tennis_display.LIVE_COLOR)
 
     def test_final_card_marks_the_winner(self):
         card = tennis_display.tennis_card(tennis(status="FT", winner="Jannik Sinner", sets=[{"a": 6, "b": 4}, {"a": 6, "b": 3}]))
-        self.assertIn("✓ Jannik Sinner", card.description)
+        self.assertIn("✓ \u001b[1;33mJannik Sinner", card.description)
         self.assertIn("🏆 **Jannik Sinner** wins", card.description)
         self.assertEqual(card.footer.text, "Final")
+
+    def test_upcoming_list_is_grouped_by_day(self):
+        first = {"start_time": "2026-12-11T13:00:00Z", "status": {"short": "NS"}, "tour": "ATP",
+                 "event_name": "Finals", "player_a": "A One", "player_b": "B Two", "sets": []}
+        second = dict(first, start_time="2026-12-12T18:00:00Z")
+        embed = tennis_display.upcoming_embed([first, second], 7)
+        self.assertEqual(embed.description,
+                         "**Friday 11 December**\n`14:00` A One v B Two\n-# ATP · Finals\n"
+                         "**Saturday 12 December**\n`19:00` A One v B Two\n-# ATP · Finals")
+        self.assertEqual(embed.footer.text, "2 matches")
 
     def test_tennis_command_lists_upcoming_and_finished(self):
         finished = tennis(status="FT", winner="Carlos Alcaraz", sets=[{"a": 4, "b": 6}, {"a": 3, "b": 6}])

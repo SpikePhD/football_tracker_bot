@@ -14,7 +14,7 @@ os.environ.setdefault("API_KEY", "test-api-key")
 
 import discord
 
-from modules import api_provider, schedule_display
+from modules import api_provider, schedule_display, tennis_display
 
 MILAN = {"name": "AC Milan", "espn_id": "103", "api_football_id": "489"}
 NOW = datetime(2026, 12, 10, 6, 30, tzinfo=ZoneInfo("Europe/Rome"))
@@ -79,8 +79,17 @@ class ScheduleEmbedTests(unittest.TestCase):
 
     def test_tennis_embed_only_when_there_is_tennis(self):
         self.assertNotIn("🎾 Tennis", [e.title for e in schedule_display.build_schedule_embeds(TODAY, [])])
-        tennis = schedule_display.build_schedule_embeds([], ["- 14:00 - Sinner vs Alcaraz"])[0]
-        self.assertEqual((tennis.title, tennis.description), ("🎾 Tennis", "14:00 - Sinner vs Alcaraz"))
+        upcoming = {"start_time": "2026-12-10T13:00:00Z", "status": {"short": "NS"}, "tour": "ATP",
+                    "event_name": "Finals", "player_a": "Jannik Sinner", "player_b": "Carlos Alcaraz", "sets": []}
+        finished = dict(upcoming, status={"short": "FT"}, winner="Jannik Sinner",
+                        sets=[{"a": 6, "b": 4}, {"a": 7, "b": 6, "a_tb": 7, "b_tb": 5}])
+        with patch.object(tennis_display, "TRACKED_TENNIS_PLAYERS", ["jannik sinner"]):
+            tennis = schedule_display.build_schedule_embeds([], [upcoming, finished])[0]
+        self.assertEqual(tennis.title, "🎾 Tennis")
+        self.assertEqual(tennis.description,
+                         "`14:00` **Jannik Sinner** v Carlos Alcaraz\n-# ATP · Finals\n"
+                         "`FT` 🏆 **Jannik Sinner** d. Carlos Alcaraz · 6-4 7-6⁷\n-# ATP · Finals")
+        self.assertEqual(tennis.footer.text, "2 matches")
 
     def test_header_summarises_the_day(self):
         with patch.object(schedule_display, "bot_now", return_value=NOW):

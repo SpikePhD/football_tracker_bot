@@ -246,6 +246,11 @@ def build_upcoming_football_message(fixtures: list) -> str:
 
 def tennis_today_lines(matches: list) -> list[str]:
     """Snapshot lines for tennis that is live, upcoming today, or finished today."""
+    return [format_tennis_snapshot_line(match) for match in tennis_today_matches(matches)]
+
+
+def tennis_today_matches(matches: list) -> list[dict]:
+    """Tennis that is live, upcoming today, or finished today, in that order."""
     live = sorted(
         [m for m in matches if m.get("status", {}).get("short") == "LIVE"],
         key=lambda m: m.get("start_time") or "",
@@ -264,7 +269,7 @@ def tennis_today_lines(matches: list) -> list[str]:
         key=lambda m: m.get("start_time") or "",
         reverse=True,
     )
-    return [format_tennis_snapshot_line(match) for match in live + upcoming + finished_today]
+    return live + upcoming + finished_today
 
 
 def build_tennis_section(matches: list) -> str:
@@ -361,7 +366,7 @@ class Matches(commands.Cog):
             from modules import schedule_display
 
             football, tennis, _ = await fetch_combined_matches_snapshot(self.bot.http_session)
-            embeds = schedule_display.build_schedule_embeds(football, tennis_today_lines(tennis or []))
+            embeds = schedule_display.build_schedule_embeds(football, tennis_today_matches(tennis or []))
             await post_new_message_to_context(ctx, content=f"**Today · {bot_now():%A %d %B}**", embeds=embeds)
             return
         content = await build_combined_matches_message_from_api(self.bot.http_session)

@@ -7,7 +7,7 @@ import re
 
 from discord.ext import commands, tasks
 
-from cogs.matches import fetch_combined_matches_snapshot, tennis_today_lines
+from cogs.matches import fetch_combined_matches_snapshot, tennis_today_matches
 from config import CHANNEL_ID, LIVE_DISPLAY_MODE, OPERATIONS_TIMEZONE
 from modules import schedule_display
 from modules.bot_mode import get_mode, is_verbose
@@ -56,7 +56,7 @@ async def post_daily_schedule(bot, greeting: str, *, refresh: bool) -> bool:
     football_fixtures, tennis_matches, snapshot = await fetch_combined_matches_snapshot(bot.http_session)
     if LIVE_DISPLAY_MODE == "embeds":
         ok = await schedule_display.post_schedule(
-            bot, greeting, football_fixtures, tennis_today_lines(tennis_matches or []), refresh=refresh,
+            bot, greeting, football_fixtures, tennis_today_matches(tennis_matches or []), refresh=refresh,
         )
     else:
         ok = await post_new_general_message(bot, CHANNEL_ID, content=f"{greeting}\n\n{snapshot}") is not None
