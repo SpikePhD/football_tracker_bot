@@ -24,14 +24,14 @@ from modules.football_cycle import FootballCycleSnapshot, build_football_cycle_s
 from modules.live_loop import prune_live_state, run_live_loop
 from modules.match_state import expected_ft_due_fixture_ids, prune_match_tracking_state
 from modules import match_state, tennis_loop
-from modules.football_memory import update_standings_only, update_team_info_only
+from modules.football_memory import team_info_refresh_due, update_standings_only, update_team_info_only
 from utils.time_utils import to_bot_tz, utc_now
 from utils.tennis_lifecycle import tennis_final_within_retention
 
 logger = logging.getLogger(__name__)
 
 _last_standings_update_date: date | None = None
-_last_team_info_update_date: date | None = None
+_team_info_task: asyncio.Task | None = None
 _last_provider_was_espn: bool | None = None
 _FOOTBALL_SLEEP_REFRESH_SEC = 21600
 _TENNIS_INTERVAL_SEC = TENNIS_LIVE_POLL_INTERVAL_SEC  # compatibility alias
@@ -400,6 +400,15 @@ async def _plan_tennis_sleep_until_next_match(
     return next_check
 
 
+async def _weekly_team_info_update(session, local_day: date) -> None:
+    logger.info("Weekly team info memory update started for %s.", local_day)
+    try:
+        await update_team_info_only(session)
+        logger.info("Weekly team info memory update completed for %s.", local_day)
+    except Exception:
+        logger.exception("Weekly team info memory update failed.")
+
+
 async def run_local_daily_routines(bot, now_utc: datetime | None = None) -> None:
     now_utc = now_utc or utc_now()
     local_now = to_bot_tz(now_utc)
@@ -412,11 +421,10 @@ async def run_local_daily_routines(bot, now_utc: datetime | None = None) -> None
         _last_standings_update_date = local_day
         logger.info("Daily standings memory update completed for %s.", local_day)
 
-    global _last_team_info_update_date
-    if local_now.weekday() == 6 and _last_team_info_update_date != local_day:
-        await update_team_info_only(session)
-        _last_team_info_update_date = local_day
-        logger.info("Weekly team info memory update completed for %s.", local_day)
+    global _team_info_task
+    if (_team_info_task is None or _team_info_task.done()) and team_info_refresh_due(local_now):
+        # In the background and throttled, so live tracking never waits for it.
+        _team_info_task = asyncio.create_task(_weekly_team_info_update(session, local_day))
 
     prune_match_tracking_state(now_utc)
 

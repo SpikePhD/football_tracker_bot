@@ -473,7 +473,7 @@ async def update_all_memory(session: Any) -> None:
         team_jobs.append((team_id, update_team_info(session, team_id, slug_candidates)))
 
     team_ids = [team_id for team_id, _ in team_jobs]
-    team_results = await asyncio.gather(*(job for _, job in team_jobs), return_exceptions=True)
+    team_results = await _run_throttled([job for _, job in team_jobs])
     for team_id, result in zip(team_ids, team_results):
         if isinstance(result, dict):
             memory["teams"][team_id] = _merge_team_info(
@@ -529,6 +529,46 @@ async def update_standings_only(session: Any) -> None:
     logger.info("League standings updated successfully.")
 
 
+# ESPN blocks a client that sends hundreds of requests at once (HTTP 403 on every
+# endpoint for several minutes, live scores included), so team refreshes run a few
+# at a time with a pause between them.
+TEAM_REFRESH_CONCURRENCY = 2
+TEAM_REFRESH_SPACING_SEC = 0.5
+
+
+async def _run_throttled(jobs: list) -> list:
+    """Await coroutines a few at a time; exceptions are returned, like gather(return_exceptions=True)."""
+    gate = asyncio.Semaphore(TEAM_REFRESH_CONCURRENCY)
+
+    async def run(job):
+        async with gate:
+            try:
+                return await job
+            except Exception as e:  # noqa: BLE001 - reported per team by the caller
+                return e
+            finally:
+                await asyncio.sleep(TEAM_REFRESH_SPACING_SEC)
+
+    return await asyncio.gather(*(run(job) for job in jobs))
+
+
+def team_info_refresh_due(now_local: datetime) -> bool:
+    """Weekly on Sunday, or as a catch-up after eight days; decided from the saved date, so restarts do not repeat it."""
+    last_raw = load_memory()["metadata"].get("last_team_info_update")
+    try:
+        last = datetime.fromisoformat(last_raw) if last_raw else None
+    except ValueError:
+        last = None
+    if last is None:
+        return True
+    if last.tzinfo is None and now_local.tzinfo is not None:
+        last = last.replace(tzinfo=now_local.tzinfo)
+    age = now_local - last
+    if now_local.weekday() == 6:
+        return last.date() != now_local.date() and age >= timedelta(days=1)
+    return age >= timedelta(days=8)
+
+
 async def update_team_info_only(session: Any) -> None:
     """Update only team info (called weekly on Sunday)."""
     memory = load_memory()
@@ -551,7 +591,7 @@ async def update_team_info_only(session: Any) -> None:
         team_jobs.append((team_id, update_team_info(session, team_id, slug_candidates)))
 
     team_ids = [team_id for team_id, _ in team_jobs]
-    results = await asyncio.gather(*(job for _, job in team_jobs), return_exceptions=True)
+    results = await _run_throttled([job for _, job in team_jobs])
     for team_id, result in zip(team_ids, results):
         if isinstance(result, dict):
             memory["teams"][team_id] = _merge_team_info(

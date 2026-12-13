@@ -18,6 +18,20 @@ ESPN_SEARCH_BASE = "https://site.api.espn.com/apis/common/v3/search"
 # Standings live under /apis/v2, not /apis/site/v2 (that path now returns 404).
 ESPN_STANDINGS_BASE = "https://site.api.espn.com/apis/v2/sports/soccer"
 ESPN_TIMEOUT = aiohttp.ClientTimeout(total=10)
+# ESPN blocks a client that fires hundreds of requests at once (HTTP 403 on every
+# endpoint for several minutes). Every ESPN request takes one of these slots.
+ESPN_MAX_CONCURRENT_REQUESTS = 8
+_request_slots: dict = {}
+
+
+def espn_slot() -> asyncio.Semaphore:
+    """The request limiter for the running event loop."""
+    loop = asyncio.get_running_loop()
+    slot = _request_slots.get(loop)
+    if slot is None:
+        _request_slots.clear()
+        slot = _request_slots[loop] = asyncio.Semaphore(ESPN_MAX_CONCURRENT_REQUESTS)
+    return slot
 
 
 # ── Status mapping ────────────────────────────────────────────────────────────
@@ -272,7 +286,7 @@ _team_schedule_cache: dict[tuple, tuple[float, list | None]] = {}
 
 async def _get_json(session: aiohttp.ClientSession, url: str, params: dict | None = None) -> dict | None:
     try:
-        async with session.get(url, params=params, timeout=ESPN_TIMEOUT) as resp:
+        async with espn_slot(), session.get(url, params=params, timeout=ESPN_TIMEOUT) as resp:
             if resp.status != 200:
                 logger.warning("espn_client: HTTP %s for %s", resp.status, url)
                 return None
@@ -414,7 +428,7 @@ async def fetch_standings_espn(
     """
     url = f"{ESPN_STANDINGS_BASE}/{slug}/standings"
     try:
-        async with session.get(url, timeout=ESPN_TIMEOUT) as resp:
+        async with espn_slot(), session.get(url, timeout=ESPN_TIMEOUT) as resp:
             if resp.status != 200:
                 logger.warning(f"ESPN standings HTTP {resp.status} for {slug}")
                 return None
@@ -532,7 +546,7 @@ async def fetch_team_roster_espn(
 
     for scope, url in urls:
         try:
-            async with session.get(url, timeout=ESPN_TIMEOUT) as resp:
+            async with espn_slot(), session.get(url, timeout=ESPN_TIMEOUT) as resp:
                 attempts.append({"scope": scope, "http_status": resp.status})
                 if resp.status == 200:
                     data = await resp.json(content_type=None)
@@ -681,7 +695,7 @@ async def fetch_scoreboard_result(
         url += f"?dates={date_str}"
 
     try:
-        async with session.get(url, timeout=ESPN_TIMEOUT) as response:
+        async with espn_slot(), session.get(url, timeout=ESPN_TIMEOUT) as response:
             if response.status != 200:
                 _log_scoreboard_warning(
                     slug,

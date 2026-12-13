@@ -381,3 +381,36 @@ class EspnRequestReductionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EspnConcurrencyLimitTests(unittest.TestCase):
+    def test_no_more_than_eight_espn_requests_in_flight(self):
+        from utils import espn_client
+
+        state = {"running": 0, "peak": 0}
+
+        class FakeResponse:
+            status = 200
+
+            async def __aenter__(self):
+                state["running"] += 1
+                state["peak"] = max(state["peak"], state["running"])
+                await asyncio.sleep(0.001)
+                return self
+
+            async def __aexit__(self, *exc):
+                state["running"] -= 1
+                return False
+
+            async def json(self, content_type=None):
+                return {"events": []}
+
+        class FakeSession:
+            def get(self, url, **kwargs):
+                return FakeResponse()
+
+        async def burst():
+            await asyncio.gather(*(espn_client.fetch_scoreboard(FakeSession(), "ita.1", f"202612{d:02d}") for d in range(1, 31)))
+
+        asyncio.run(burst())
+        self.assertEqual(state["peak"], espn_client.ESPN_MAX_CONCURRENT_REQUESTS)

@@ -782,6 +782,7 @@ class UtcFootballLifecycleTests(unittest.TestCase):
             with (
                 patch.object(scheduler, "update_standings_only", AsyncMock()) as standings,
                 patch.object(scheduler, "update_team_info_only", AsyncMock()) as teams,
+                patch.object(scheduler, "team_info_refresh_due", return_value=False),
                 patch.object(scheduler, "prune_match_tracking_state") as prune,
             ):
                 await scheduler.run_local_daily_routines(None, datetime(2026, 6, 4, 0, 1, tzinfo=timezone.utc))

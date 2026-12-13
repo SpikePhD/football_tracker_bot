@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import aiohttp
 
 from config import TRACKED_TENNIS_PLAYERS
+from utils.espn_client import espn_slot
 
 logger = logging.getLogger(__name__)
 
@@ -182,7 +183,7 @@ async def _fetch_tour_scoreboard(
         url += f"?dates={date_str}"
 
     try:
-        async with session.get(url, timeout=ESPN_TIMEOUT) as response:
+        async with espn_slot(), session.get(url, timeout=ESPN_TIMEOUT) as response:
             if response.status != 200:
                 _warn_source_failure(tour, date_str, "http", f"HTTP {response.status}")
                 return TennisSourceResult(tour, date_str, (), False, "http", response.status)
@@ -243,7 +244,7 @@ _range_cache: dict[tuple, tuple[float, list]] = {}
 
 async def _get_json(session: aiohttp.ClientSession, url: str, timeout: aiohttp.ClientTimeout = ESPN_TIMEOUT) -> dict | None:
     try:
-        async with session.get(url, timeout=timeout) as response:
+        async with espn_slot(), session.get(url, timeout=timeout) as response:
             if response.status != 200:
                 logger.warning("espn_tennis_client: HTTP %s for %s", response.status, url)
                 return None

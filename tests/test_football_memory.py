@@ -447,3 +447,44 @@ class FootballMemoryTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TeamRefreshPacingTests(unittest.TestCase):
+    def setUp(self):
+        global football_memory, datetime
+        from datetime import datetime
+        from modules import football_memory
+    def test_team_refreshes_run_two_at_a_time(self):
+        running, peak = 0, 0
+
+        async def job(i):
+            nonlocal running, peak
+            running += 1
+            peak = max(peak, running)
+            await asyncio.sleep(0)
+            running -= 1
+            if i == 3:
+                raise ValueError("boom")
+            return i
+
+        with patch.object(football_memory, "TEAM_REFRESH_SPACING_SEC", 0):
+            results = asyncio.run(football_memory._run_throttled([job(i) for i in range(6)]))
+        self.assertEqual(peak, 2)
+        self.assertEqual(results[:3], [0, 1, 2])
+        self.assertIsInstance(results[3], ValueError)
+
+    def test_weekly_refresh_is_decided_from_the_saved_date(self):
+        from zoneinfo import ZoneInfo
+        rome = ZoneInfo("Europe/Rome")
+        sunday = datetime(2026, 12, 13, 13, 45, tzinfo=rome)
+
+        def due(last, now=sunday):
+            memory = {"metadata": {"last_team_info_update": last}}
+            with patch.object(football_memory, "load_memory", return_value=memory):
+                return football_memory.team_info_refresh_due(now)
+
+        self.assertTrue(due("2026-12-06T09:30:16+01:00"))           # last Sunday: due today
+        self.assertFalse(due("2026-12-13T09:30:00+01:00"))          # already done today: a restart does not repeat it
+        self.assertFalse(due("2026-12-10T09:30:00+01:00", datetime(2026, 12, 12, 9, 0, tzinfo=rome)))  # weekday, recent
+        self.assertTrue(due("2026-12-01T09:30:00+01:00", datetime(2026, 12, 10, 9, 0, tzinfo=rome)))   # missed a Sunday
+        self.assertTrue(due(None))
