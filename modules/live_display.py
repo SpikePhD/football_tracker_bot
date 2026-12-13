@@ -30,6 +30,7 @@ from config import CHANNEL_ID, LEAGUE_NAME_MAP
 from modules import api_provider, match_lifecycle, storage
 from modules.discord_poster import upsert_embed_message
 from utils.event_formatter import (
+    display_player_name,
     format_event_minute,
     format_shootout_segments,
     is_counted_goal_event,
@@ -155,7 +156,7 @@ def _event_views(match: dict, home: str, away: str) -> list[dict]:
         views.append({
             "minute": format_event_minute(event),
             "kind": kind,
-            "player": (event.get("player") or {}).get("name") or "Unknown",
+            "player": display_player_name((event.get("player") or {}).get("name"), red_card=kind == "red"),
             "side": side,
         })
     return views

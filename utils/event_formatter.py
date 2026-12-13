@@ -170,6 +170,19 @@ def format_event_minute(event: dict) -> str:
     return str(elapsed)
 
 
+
+MISSING_PLAYER_NAMES = {"", "n/a", "unknown", "player a", "player b"}
+
+
+def display_player_name(name: str | None, *, red_card: bool = False) -> str:
+    """
+    A name fit to show. ESPN sends red cards for coaches and bench staff without a
+    player, and goals before the scorer is known; show those as such, not as "N/A".
+    """
+    if (name or "").strip().lower() in MISSING_PLAYER_NAMES:
+        return "Coach or bench" if red_card else "Scorer TBC"
+    return name
+
 def format_match_events(events: list, home: str, away: str) -> list[str]:
     """
     Convert a list of match event dicts into human-readable strings.
@@ -182,7 +195,9 @@ def format_match_events(events: list, home: str, away: str) -> list[str]:
     result = []
     for e in normal_match_events(events):
         minute = format_event_minute(e)
-        player = e.get("player", {}).get("name", "N/A")
+        player = display_player_name(
+            e.get("player", {}).get("name"), red_card=e.get("type") == "Card" and e.get("detail") == "Red Card",
+        )
         team = e.get("team", {}).get("name")
         side = "(H)" if team == home else "(A)" if team == away else ""
 

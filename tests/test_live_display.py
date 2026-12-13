@@ -410,3 +410,23 @@ class LiveDisplayConfigTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MissingPlayerNameTests(unittest.TestCase):
+    def test_staff_red_card_and_unknown_scorer_are_labelled(self):
+        from utils.event_formatter import display_player_name, format_match_events
+
+        m = match("7", "Lazio", "AS Roma", (1, 1), elapsed=49)
+        m["events"] = [
+            {"time": {"elapsed": 45, "extra": 4}, "player": {"name": "N/A"}, "team": {"name": "AS Roma"},
+             "type": "Card", "detail": "Red Card"},
+            {"time": {"elapsed": 31}, "player": {"name": "N/A"}, "team": {"name": "AS Roma"},
+             "type": "Goal", "detail": "Normal Goal"},
+        ]
+        view = live_display.build_view(m)
+        self.assertEqual([(e["kind"], e["player"]) for e in view["events"]],
+                         [("red", "Coach or bench"), ("goal", "Scorer TBC")])
+        card = live_display.render_card(view, flash=False, updated="13:43")
+        self.assertIn("🟥 Coach or bench 45+4'", card.fields[1].value)
+        self.assertEqual(display_player_name("Donyell Malen"), "Donyell Malen")
+        self.assertIn("45+4' - Coach or bench (Red Card) (A)", format_match_events(m["events"], "Lazio", "AS Roma"))
