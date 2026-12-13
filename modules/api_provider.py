@@ -50,6 +50,7 @@ from utils.time_utils import (
     utc_now,
 )
 from utils.event_formatter import (
+    MISSING_PLAYER_NAMES,
     is_counted_goal_event,
     normalize_api_football_events,
     prune_goal_events_to_score,
@@ -2345,7 +2346,115 @@ async def resolve_api_football_fixture_id(session: aiohttp.ClientSession, espn_m
     return api_fixture_id
 
 
+# Red cards ESPN sends without a name (coaches and bench staff), named from API-Football.
+RED_CARD_NAME_RECHECK_SEC = 600
+_red_card_names: dict[str, dict] = {}
+
+
+def _is_nameless_red_card(event: dict) -> bool:
+    return (
+        event.get("type") == "Card"
+        and event.get("detail") == "Red Card"
+        and ((event.get("player") or {}).get("name") or "").strip().lower() in MISSING_PLAYER_NAMES
+    )
+
+
+def _named_red_cards_by_team(events: list[dict]) -> dict[str, list[str]]:
+    names: dict[str, list[str]] = {}
+    for event in events:
+        if event.get("type") == "Card" and event.get("detail") == "Red Card" and not _is_nameless_red_card(event):
+            names.setdefault((event.get("team") or {}).get("name") or "", []).append(event["player"]["name"])
+    return names
+
+
+async def _api_red_card_names(session: aiohttp.ClientSession, match: dict) -> dict[str, list[str]] | None:
+    """Named red cards per ESPN team name from API-Football, or None when it could not be asked."""
+    if api_client.is_quota_exceeded_today():
+        return None
+    api_fixture_id = await resolve_api_football_fixture_id(session, match)
+    if api_fixture_id is None:
+        return None
+    raw = (_cached_api_fixture_by_id(api_fixture_id) or {}).get("events")
+    names = {}
+    if raw:  # the live payload already carries events: no extra call
+        names = _named_red_cards_by_team(
+            _canonicalize_event_teams_for_match(normalize_api_football_events(raw), match, api_fixture_id)
+        )
+    if not names:
+        if not _consume_enrichment_api_call(f"red card names for API-Football fixture {api_fixture_id}"):
+            return None
+        payload = await api_client.fetch_fixture_events(session, api_fixture_id)
+        response = (payload or {}).get("response")
+        if not isinstance(response, list):
+            return None
+        names = _named_red_cards_by_team(
+            _canonicalize_event_teams_for_match(normalize_api_football_events(response), match, api_fixture_id)
+        )
+    return names
+
+
+async def _fill_red_card_names(session: aiohttp.ClientSession, match: dict) -> dict:
+    """
+    ESPN records a red card for a coach or bench member with only the team. Borrow
+    the name from API-Football (asked at most every 10 minutes per match), keeping
+    ESPN's minute; API-Football times bench cards oddly (e.g. minute -5).
+    """
+    events = match.get("events") or []
+    if not any(_is_nameless_red_card(e) for e in events):
+        return match
+    fixture_id = str(match.get("fixture", {}).get("id") or "")
+    if not fixture_id:
+        return match
+    now_local = bot_now()
+    state = _red_card_names.get(fixture_id)
+    stale = state is None or (now_local - state["checked_at"]).total_seconds() >= RED_CARD_NAME_RECHECK_SEC
+    if stale and not (state and state["complete"]):
+        try:
+            names = await _api_red_card_names(session, match)
+        except Exception as e:
+            logger.warning("[Enrich] Red card name lookup failed for fixture %s: %s", fixture_id, e)
+            names = None
+        if len(_red_card_names) > 200:
+            _red_card_names.clear()
+        state = {"names": names or (state or {}).get("names", {}), "checked_at": now_local, "complete": False,
+                 "logged": (state or {}).get("logged", set())}
+        _red_card_names[fixture_id] = state
+    if not state or not state["names"]:
+        return match
+
+    already_named = _named_red_cards_by_team(events)
+    available = {
+        team: [n for n in names if n not in already_named.get(team, [])]
+        for team, names in state["names"].items()
+    }
+    filled, missing_left = [], 0
+    for event in events:
+        if _is_nameless_red_card(event):
+            team = (event.get("team") or {}).get("name") or ""
+            if available.get(team):
+                name = available[team].pop(0)
+                event = deepcopy(event)
+                event["player"] = {**(event.get("player") or {}), "name": name}
+                if name not in state["logged"]:
+                    state["logged"].add(name)
+                    logger.info("[Enrich] Named red card for fixture %s from API-Football: %s (%s).", fixture_id, name, team)
+            else:
+                missing_left += 1
+        filled.append(event)
+    state["complete"] = missing_left == 0
+    return {**match, "events": filled}
+
+
 async def enrich_fixture_events(session: aiohttp.ClientSession, match: dict) -> dict:
+    """
+    Complete a match's events: missing goal scorers (see _enrich_goal_events), then
+    red cards ESPN sends without a name.
+    """
+    enriched = await _enrich_goal_events(session, match)
+    return await _fill_red_card_names(session, enriched)
+
+
+async def _enrich_goal_events(session: aiohttp.ClientSession, match: dict) -> dict:
     """
     If ESPN event data is incomplete (goal count < score total), fetch events
     from API-Football and return a copy of the match with more complete events.

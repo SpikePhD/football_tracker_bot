@@ -334,3 +334,77 @@ class TennisToolTests(unittest.TestCase):
     def test_unknown_player(self):
         with patch.object(self.client, "fetch_rankings", AsyncMock(return_value=[])):
             self.assertIsNone(asyncio.run(api_provider.fetch_tennis_player(None, "Nobody")))
+
+
+class RedCardNameTests(unittest.TestCase):
+    def setUp(self):
+        api_provider._red_card_names.clear()
+        self.match = {
+            "fixture": {"id": "401875007"},
+            "teams": {"home": {"name": "Lazio"}, "away": {"name": "AS Roma"}},
+            "events": [
+                {"time": {"elapsed": 45, "extra": 4}, "player": {"name": "N/A"}, "team": {"name": "AS Roma"}, "type": "Card", "detail": "Red Card"},
+                {"time": {"elapsed": 31}, "player": {"name": "Donyell Malen"}, "team": {"name": "AS Roma"}, "type": "Goal", "detail": "Normal Goal"},
+            ],
+        }
+        self.api_events = [
+            {"time": {"elapsed": -5}, "team": {"name": "AS Roma"}, "player": {"id": None, "name": "Gian Piero Gasperini"}, "type": "Card", "detail": "Red Card"},
+            {"time": {"elapsed": 39}, "team": {"name": "AS Roma"}, "player": {"name": "Paulo Dybala"}, "type": "Card", "detail": "Yellow Card"},
+        ]
+
+    def patches(self, *, live_events=None, events_call=None, api_id=1550232):
+        return [
+            patch.object(api_provider.api_client, "is_quota_exceeded_today", return_value=False),
+            patch.object(api_provider, "resolve_api_football_fixture_id", AsyncMock(return_value=api_id)),
+            patch.object(api_provider, "_cached_api_fixture_by_id", return_value={"events": live_events} if live_events else None),
+            patch.object(api_provider, "_canonicalize_event_teams_for_match", side_effect=lambda events, *_: events),
+            patch.object(api_provider, "_consume_enrichment_api_call", return_value=True),
+            patch.object(api_provider.api_client, "fetch_fixture_events", events_call or AsyncMock(return_value=None)),
+        ]
+
+    def run_fill(self, patches):
+        from contextlib import ExitStack
+        with ExitStack() as stack:
+            for p in patches:
+                stack.enter_context(p)
+            return asyncio.run(api_provider._fill_red_card_names(None, self.match))
+
+    def test_name_comes_from_the_cached_live_feed_without_an_extra_call(self):
+        events_call = AsyncMock()
+        filled = self.run_fill(self.patches(live_events=self.api_events, events_call=events_call))
+        self.assertEqual(filled["events"][0]["player"]["name"], "Gian Piero Gasperini")
+        self.assertEqual(filled["events"][0]["time"], {"elapsed": 45, "extra": 4})  # ESPN's minute is kept
+        self.assertEqual(self.match["events"][0]["player"]["name"], "N/A")  # the input is not modified
+        events_call.assert_not_awaited()
+
+    def test_events_are_requested_when_the_live_feed_has_no_name(self):
+        events_call = AsyncMock(return_value={"response": self.api_events})
+        filled = self.run_fill(self.patches(live_events=None, events_call=events_call))
+        self.assertEqual(filled["events"][0]["player"]["name"], "Gian Piero Gasperini")
+        events_call.assert_awaited_once_with(None, 1550232)
+        # Filled from cache afterwards: no new lookup.
+        again = self.run_fill(self.patches(live_events=None, events_call=AsyncMock(side_effect=AssertionError("called"))))
+        self.assertEqual(again["events"][0]["player"]["name"], "Gian Piero Gasperini")
+
+    def test_unknown_mapping_leaves_the_card_and_waits_before_asking_again(self):
+        resolve = AsyncMock(return_value=None)
+        patches = self.patches(api_id=None)
+        patches[1] = patch.object(api_provider, "resolve_api_football_fixture_id", resolve)
+        self.assertEqual(self.run_fill(patches)["events"][0]["player"]["name"], "N/A")
+        patches = self.patches(api_id=None)
+        patches[1] = patch.object(api_provider, "resolve_api_football_fixture_id", resolve)
+        self.run_fill(patches)
+        self.assertEqual(resolve.await_count, 1)  # rechecked only after 10 minutes
+
+    def test_cards_espn_already_named_are_not_reassigned(self):
+        self.match["events"].append({"time": {"elapsed": 60}, "player": {"name": "Gian Piero Gasperini"},
+                                     "team": {"name": "AS Roma"}, "type": "Card", "detail": "Red Card"})
+        filled = self.run_fill(self.patches(live_events=self.api_events))
+        self.assertEqual(filled["events"][0]["player"]["name"], "N/A")
+
+    def test_matches_without_nameless_cards_are_untouched(self):
+        self.match["events"] = self.match["events"][1:]
+        resolve = AsyncMock()
+        with patch.object(api_provider, "resolve_api_football_fixture_id", resolve):
+            self.assertIs(asyncio.run(api_provider._fill_red_card_names(None, self.match)), self.match)
+        resolve.assert_not_awaited()
